@@ -1,0 +1,23 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: contextos-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: contextos
+      POSTGRES_USER: contextos
+      POSTGRES_PASSWORD: contextos
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U contextos -d contextos"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:

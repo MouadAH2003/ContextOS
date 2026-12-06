@@ -1,0 +1,34 @@
+from fastapi import FastAPI
+
+from .api.routes import chunks, documents, health, projects, retrieval, sources
+from .core.config import get_settings
+from .core.database import Base, engine
+
+settings = get_settings()
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version="0.1.0",
+    description="ContextOS backend foundation",
+)
+
+
+@app.on_event("startup")
+def startup_event() -> None:
+    try:
+        Base.metadata.create_all(bind=engine)
+    except Exception:  # pragma: no cover - allow local boot without a DB during early setup
+        pass
+
+
+app.include_router(health.router, prefix=settings.API_V1_PREFIX)
+app.include_router(projects.router, prefix=settings.API_V1_PREFIX)
+app.include_router(sources.router, prefix=settings.API_V1_PREFIX)
+app.include_router(documents.router, prefix=settings.API_V1_PREFIX)
+app.include_router(chunks.router, prefix=settings.API_V1_PREFIX)
+app.include_router(retrieval.router, prefix=settings.API_V1_PREFIX)
+
+
+@app.get("/")
+def read_root() -> dict[str, str]:
+    return {"app": settings.APP_NAME, "status": "ok"}

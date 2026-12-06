@@ -1,0 +1,186 @@
+import json
+import sys
+import uuid
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+BASE_URL = "http://127.0.0.1:8000/api/v1"
+
+
+def request(method: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = Request(BASE_URL + path, data=data, headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=10) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        payload = json.loads(error.read().decode("utf-8"))
+        return error.code, payload
+
+
+def assert_status(label: str, actual: int, expected: int) -> bool:
+    passed = actual == expected
+    print(f"{'PASS' if passed else 'FAIL'} - {label}: HTTP {actual} (expected {expected})")
+    return passed
+
+
+def main() -> int:
+    passed = 0
+    failed = 0
+
+    def check(label: str, actual: int, expected: int) -> None:
+        nonlocal passed, failed
+        if assert_status(label, actual, expected):
+            passed += 1
+        else:
+            failed += 1
+
+    health_status, health = request("GET", "/health")
+    check("health endpoint", health_status, 200)
+
+    run_suffix = uuid.uuid4().hex[:8]
+    status, project = request("POST", "/projects", {
+        "name": f"Automated Product Validation {run_suffix}",
+        "description": "End-to-end local validation run",
+    })
+    check("create project", status, 201)
+    project_id = project.get("id") if isinstance(project, dict) else None
+
+    if project_id:
+        status, source = request("POST", "/sources", {
+            "project_id": project_id,
+            "name": f"customer-support-policy-{run_suffix}",
+            "source_type": "text",
+            "location": "./data/customer-support-policy.txt",
+            "source_metadata": {"owner": "support", "format": "text"},
+        })
+        check("create source", status, 201)
+        source_id = source.get("id") if isinstance(source, dict) else None
+    else:
+        source_id = None
+        print("SKIP - create source: no project ID")
+
+    if project_id and source_id:
+        status, document = request("POST", "/documents", {
+            "project_id": project_id,
+            "source_id": source_id,
+            "title": "Customer Support Policy",
+            "content_type": "text",
+            "content": "Active customers receive priority support. Cancelled customers are archived. Refund investigations are completed within five business days.",
+            "source_timestamp": "2026-10-15T10:00:00Z",
+            "metadata": {"origin": "automated-validation", "reviewed": True},
+        })
+        check("create document", status, 201)
+        document_id = document.get("id") if isinstance(document, dict) else None
+    else:
+        document_id = None
+        print("SKIP - create document: missing project or source ID")
+
+    if document_id:
+        status, chunks = request("POST", f"/documents/{document_id}/chunks", {
+            "chunk_size": 60,
+            "overlap": 10,
+        })
+        check("create chunks", status, 201)
+        chunks_passed = isinstance(chunks, list) and len(chunks) >= 1
+        print(f"{'PASS' if chunks_passed else 'FAIL'} - chunk generation produced {len(chunks) if isinstance(chunks, list) else 0} chunks")
+        if chunks_passed:
+            passed += 1
+        else:
+            failed += 1
+
+        if chunks_passed:
+            first_chunk = chunks[0]
+            provenance = all(first_chunk.get(field) is not None for field in (
+                "project_id", "document_id", "document_version_id", "source_id", "source_uri", "content_sha256"
+            ))
+            print(f"{'PASS' if provenance else 'FAIL'} - first chunk contains complete provenance")
+            if provenance:
+                passed += 1
+            else:
+                failed += 1
+
+        status, embeddings = request("POST", f"/documents/{document_id}/embeddings")
+        check("create embeddings", status, 201)
+        embeddings_created = isinstance(embeddings, dict) and embeddings.get("created", 0) >= 1
+        print(f"{'PASS' if embeddings_created else 'FAIL'} - embeddings endpoint created at least one vector")
+        if embeddings_created:
+            passed += 1
+        else:
+            failed += 1
+
+        status, second_embeddings = request("POST", f"/documents/{document_id}/embeddings")
+        check("embedding idempotency request", status, 201)
+        idempotent = isinstance(second_embeddings, dict) and second_embeddings.get("created") == 0
+        print(f"{'PASS' if idempotent else 'FAIL'} - repeated embedding creation creates zero duplicates")
+        if idempotent:
+            passed += 1
+        else:
+            failed += 1
+    else:
+        print("SKIP - chunk, embedding, and package checks: no document ID")
+
+    if project_id:
+        status, package = request("POST", "/context-packages", {
+            "project_id": project_id,
+            "query": "active customer support",
+            "limit": 3,
+        })
+        check("assemble context package", status, 201)
+        package_passed = isinstance(package, dict) and len(package.get("items", [])) >= 1
+        print(f"{'PASS' if package_passed else 'FAIL'} - context package contains at least one item")
+        if package_passed:
+            passed += 1
+        else:
+            failed += 1
+
+        if package_passed:
+            item = package["items"][0]
+            item_provenance = all(item.get(field) is not None for field in (
+                "project_id", "document_id", "document_version_id", "source_id", "source_uri", "content", "rank"
+            ))
+            print(f"{'PASS' if item_provenance else 'FAIL'} - package item contains complete provenance")
+            if item_provenance:
+                passed += 1
+            else:
+                failed += 1
+
+            package_id = package.get("id")
+            status, inspected = request("GET", f"/context-packages/{package_id}")
+            check("inspect context package", status, 200)
+            inspect_passed = isinstance(inspected, dict) and inspected.get("id") == package_id
+            print(f"{'PASS' if inspect_passed else 'FAIL'} - inspected package retains its identity")
+            if inspect_passed:
+                passed += 1
+            else:
+                failed += 1
+
+        status, invalid_json = request("POST", "/documents", {
+            "project_id": project_id,
+            "source_id": source_id,
+            "title": "Invalid JSON Validation",
+            "content_type": "json",
+            "content": '{"missing": }',
+        })
+        check("reject malformed JSON", status, 422)
+    else:
+        print("SKIP - context package and invalid JSON checks: no project ID")
+
+    print("\nValidation summary")
+    print(json.dumps({
+        "passed": passed,
+        "failed": failed,
+        "project_id": project_id,
+        "source_id": source_id,
+        "document_id": document_id,
+    }, indent=2))
+
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
