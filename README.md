@@ -29,24 +29,25 @@ The repository includes:
 
 ## Quick start
 
-1. Start Postgres:
+1. Create a local environment file and set a private PostgreSQL password:
+   ```bash
+   cp .env.example .env
+   ```
+2. Start Postgres:
    ```bash
    docker compose up -d postgres
    ```
-2. Install backend dependencies:
+3. Install backend dependencies and configure the backend environment:
    ```bash
    cd backend
+   cp ../.env .env
    python -m pip install -r requirements.txt
    ```
-3. Apply migrations to an existing database:
+4. Apply migrations to an existing database:
    ```bash
    alembic upgrade head
    ```
    New databases are initialized on API startup.
-4. Copy environment values if needed:
-   ```bash
-   cp ../.env.example .env
-   ```
 5. Run the API:
    ```bash
    uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
