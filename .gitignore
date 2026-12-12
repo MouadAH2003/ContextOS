@@ -30,3 +30,6 @@ dist/
 # Local data
 *.sqlite3
 *.db
+
+# Private local planning notes
+/docs/PROJECT_HANDOFF.md
