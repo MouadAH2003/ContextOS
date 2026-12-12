@@ -57,6 +57,7 @@ class ValidationIssueRead(BaseModel):
     category: ValidationCategory
     severity: ValidationSeverity
     rule: str
+    position: int = 0
     message: str
     evidence: list[dict[str, Any]]
     remediation: str

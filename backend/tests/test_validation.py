@@ -1146,3 +1146,131 @@ def test_validate_synthetic_multi_issue_dataset_end_to_end(client: TestClient) -
     assert reloaded.json()["id"] == report["id"]
     assert len(reloaded.json()["issues"]) == len(report["issues"])
 
+
+
+def _kv_item(item_id: str, document_id: str, version_id: str, content: str, rank: int, ts: datetime):
+    return SimpleNamespace(
+        id=item_id,
+        package_id="pkg-subject",
+        project_id="proj-1",
+        chunk_id=f"chunk-{item_id}",
+        document_id=document_id,
+        document_version_id=version_id,
+        source_id=f"src-{document_id}",
+        content=content,
+        source_uri=f"./data/{document_id}.txt",
+        source_timestamp=ts,
+        relevance_score=0.9,
+        rank=rank,
+    )
+
+
+def test_claims_without_identifier_do_not_conflict_across_documents() -> None:
+    package = SimpleNamespace(id="pkg-subject", project_id="proj-1", query="ticket status")
+    as_of = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    fresh_ts = as_of - timedelta(hours=1)
+
+    # Two unrelated tickets with no identifier field, in separate documents.
+    ticket_a = _kv_item("item-a", "doc-a", "ver-a", "status: open\npriority: high", 1, fresh_ts)
+    ticket_b = _kv_item("item-b", "doc-b", "ver-b", "status: closed\npriority: low", 2, fresh_ts)
+    json_a = _kv_item("item-c", "doc-c", "ver-c", '{"status":"open","owner":"ana"}', 3, fresh_ts)
+    json_b = _kv_item("item-d", "doc-d", "ver-d", '{"status":"closed","owner":"ben"}', 4, fresh_ts)
+
+    result = evaluate_context_package(
+        package,
+        [ticket_a, ticket_b, json_a, json_b],
+        as_of=as_of,
+        max_age_hours=24,
+    )
+
+    contradictions = [i for i in result.issues if i.rule == "structured_claim_contradiction"]
+    assert contradictions == []
+
+
+def test_claims_without_identifier_still_conflict_within_one_document() -> None:
+    package = SimpleNamespace(id="pkg-subject", project_id="proj-1", query="ticket status")
+    as_of = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    fresh_ts = as_of - timedelta(hours=1)
+
+    # Two versions of the same document disagree on the same field.
+    version_1 = _kv_item("item-v1", "doc-a", "ver-1", "status: open\npriority: high", 1, fresh_ts)
+    version_2 = _kv_item("item-v2", "doc-a", "ver-2", "status: closed\npriority: high", 2, fresh_ts)
+
+    result = evaluate_context_package(
+        package,
+        [version_1, version_2],
+        as_of=as_of,
+        max_age_hours=24,
+    )
+
+    contradictions = [i for i in result.issues if i.rule == "structured_claim_contradiction"]
+    assert len(contradictions) == 1
+    issue = contradictions[0]
+    assert issue.evidence[0]["field"] == "status"
+    assert {entry["subject"] for entry in issue.evidence} == {"document=doc-a"}
+    assert {entry["claim_value"] for entry in issue.evidence} == {"open", "closed"}
+
+
+def test_validation_issues_reload_in_evaluation_order(db_session_factory) -> None:
+    from app.models.validation import ValidationIssue
+
+    session = db_session_factory()
+    run = ValidationRun(
+        id="run-order",
+        project_id="proj-1",
+        package_id="pkg-1",
+        status="issues_found",
+        as_of=datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc),
+        max_age_hours=24,
+        items_checked=3,
+        summary_json={"issues": 3, "errors": 0, "warnings": 3},
+    )
+    session.add(run)
+    created_at = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    # Insert out of order with identical timestamps, as happens within one transaction.
+    for position, rule in ((2, "third"), (0, "first"), (1, "second")):
+        session.add(
+            ValidationIssue(
+                id=f"issue-{rule}",
+                run_id="run-order",
+                project_id="proj-1",
+                package_id="pkg-1",
+                category="freshness",
+                severity="warning",
+                rule=rule,
+                position=position,
+                message=rule,
+                evidence=[],
+                remediation="none",
+                created_at=created_at,
+            )
+        )
+    session.commit()
+    session.close()
+
+    fresh_session = db_session_factory()
+    reloaded = fresh_session.get(ValidationRun, "run-order")
+    assert [issue.rule for issue in reloaded.issues] == ["first", "second", "third"]
+    assert [issue.position for issue in reloaded.issues] == [0, 1, 2]
+    fresh_session.close()
+
+
+def test_validate_api_returns_issue_positions_in_order(client: TestClient) -> None:
+    created = _make_package_with_items(
+        client,
+        project_name="Issue Order Project",
+        source_name="order-source",
+        location=None,
+        source_uri=None,
+        source_timestamp=None,
+    )
+    package_id = created["package"]["id"]
+
+    response = client.post(f"/api/v1/context-packages/{package_id}/validate", json={})
+    assert response.status_code == 201
+    payload = response.json()
+    assert len(payload["issues"]) >= 2
+    assert [issue["position"] for issue in payload["issues"]] == list(range(len(payload["issues"])))
+
+    reloaded = client.get(f"/api/v1/validation-runs/{payload['id']}").json()
+    assert [issue["id"] for issue in reloaded["issues"]] == [issue["id"] for issue in payload["issues"]]

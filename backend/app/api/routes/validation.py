@@ -29,6 +29,7 @@ def _issue_payload(issue: ValidationIssue) -> dict:
         "category": issue.category,
         "severity": issue.severity,
         "rule": issue.rule,
+        "position": issue.position,
         "message": issue.message,
         "evidence": issue.evidence,
         "remediation": issue.remediation,

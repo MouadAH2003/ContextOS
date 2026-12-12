@@ -35,7 +35,7 @@ class ValidationRun(Base):
     issues: Mapped[list["ValidationIssue"]] = relationship(
         back_populates="run",
         cascade="all, delete-orphan",
-        order_by="ValidationIssue.created_at",
+        order_by="ValidationIssue.position",
     )
 
 
@@ -54,6 +54,8 @@ class ValidationIssue(Base):
     category: Mapped[str] = mapped_column(String(50), nullable=False)
     severity: Mapped[str] = mapped_column(String(20), nullable=False)
     rule: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Order of the finding within its run, so reloaded issues keep the evaluation order.
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     message: Mapped[str] = mapped_column(Text, nullable=False)
     evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     remediation: Mapped[str] = mapped_column(Text, nullable=False)
