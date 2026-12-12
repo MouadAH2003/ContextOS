@@ -2,10 +2,10 @@
 
 **Purpose:** Give a new AI coding agent enough verified product, architecture, repository, environment, and next-step context to continue development without relying on prior chat history.
 
-**Repository:** https://github.com/MouadAH2003/ContextOS  
-**Default branch:** `main`  
-**Verified local baseline:** commit `68279ca` (`Use environment-sourced local credentials`)  
-**Last verified tests:** `12 passed, 3 warnings` using the project Python 3.12.7 virtual environment.  
+**Repository:** https://github.com/MouadAH2003/ContextOS
+**Default branch:** `main`
+**Verified local baseline:** commit `68279ca` (`Use environment-sourced local credentials`)
+**Last verified tests:** `12 passed, 3 warnings` using the project Python 3.12.7 virtual environment.
 **Handoff status:** Phases 0–3 are implemented; Phase 4 is planned but has not started in code.
 
 ---
