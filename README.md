@@ -1,6 +1,6 @@
 # ContextOS
 
-This workspace contains the Phase 1 foundation, the initial Phase 2 ingestion pipeline, and the Phase 3 context retrieval engine for ContextOS.
+This workspace contains the Phase 1 foundation, Phase 2 ingestion pipeline, Phase 3 context retrieval engine, and Phase 4 deterministic context validation engine for ContextOS.
 
 ## Included documents
 
@@ -25,6 +25,8 @@ The repository includes:
 - Lexical-semantic retrieval
 - Immutable context-package snapshots
 - Project-isolated retrieval and inspection APIs
+- Deterministic context validation engine (provenance, freshness, duplicates, relevance, structured contradictions, evidence coverage)
+- Persisted validation runs and explainable issue reports
 - pytest coverage
 
 ## Quick start
@@ -72,7 +74,7 @@ With the API running on `http://127.0.0.1:8000`, run:
 python scripts/validate_product.py
 ```
 
-This smoke test creates a project, source, document, chunks, embeddings, and a context package. It verifies retrieval provenance, embedding idempotency, package inspection, and malformed JSON rejection.
+This smoke test creates a project, source, document, chunks, embeddings, and a context package, then runs deterministic validation on the package. It verifies retrieval provenance, embedding idempotency, package inspection, validation run persistence/coverage, and malformed JSON rejection.
 
 ## Core APIs
 
@@ -82,7 +84,14 @@ This smoke test creates a project, source, document, chunks, embeddings, and a c
 - `/api/v1/documents/{document_id}/chunks`
 - `/api/v1/documents/{document_id}/embeddings`
 - `/api/v1/context-packages`
+- `/api/v1/context-packages/{package_id}/validate`
+- `/api/v1/context-packages/{package_id}/validation-runs`
+- `/api/v1/validation-runs/{run_id}`
 
 ## Phase 3 retrieval
 
 Documents can be chunked, embedded with the deterministic local provider, searched through lexical-semantic hybrid ranking, and assembled into persisted, project-scoped context packages. Each package item preserves document, version, source, URI, timestamp, rank, and relevance metadata.
+
+## Phase 4 validation
+
+Persisted context-package snapshots can be validated deterministically via `POST /api/v1/context-packages/{package_id}/validate`. Validation consumes only saved snapshot items and persists `ValidationRun` and `ValidationIssue` records covering provenance completeness, `as_of` freshness policies, exact/near-duplicate detection, relevance thresholds, structured claim contradictions (JSON and `key: value` / `key = value` lines), and explainable evidence coverage metrics.

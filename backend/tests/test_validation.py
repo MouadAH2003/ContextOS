@@ -462,3 +462,687 @@ def test_validation_run_persistence_is_atomic_on_failure(
 
     with db_session_factory() as db:
         assert db.query(ValidationRun).filter(ValidationRun.package_id == package_id).count() == 0
+
+
+def test_evaluate_exact_duplicate_near_duplicate_and_low_relevance() -> None:
+    package = SimpleNamespace(id="pkg-dup", project_id="proj-1")
+    as_of = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    fresh_ts = as_of - timedelta(hours=2)
+
+    item_1 = SimpleNamespace(
+        id="item-1",
+        package_id="pkg-dup",
+        project_id="proj-1",
+        chunk_id="chunk-1",
+        document_id="doc-1",
+        document_version_id="ver-1",
+        source_id="src-1",
+        content="Active customers receive priority billing support during business hours.",
+        source_uri="./data/doc1.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.9,
+        rank=1,
+    )
+    # Exact duplicate of item_1 (different line ending / trailing whitespace -> same canonical hash)
+    item_2 = SimpleNamespace(
+        id="item-2",
+        package_id="pkg-dup",
+        project_id="proj-1",
+        chunk_id="chunk-2",
+        document_id="doc-2",
+        document_version_id="ver-2",
+        source_id="src-2",
+        content="Active customers receive priority billing support during business hours.\r\n",
+        source_uri="./data/doc2.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.85,
+        rank=2,
+    )
+    # Near duplicate of item_1/item_2 (one word changed, different canonical hash)
+    item_3 = SimpleNamespace(
+        id="item-3",
+        package_id="pkg-dup",
+        project_id="proj-1",
+        chunk_id="chunk-3",
+        document_id="doc-3",
+        document_version_id="ver-3",
+        source_id="src-3",
+        content="Active customers receive priority billing support during extended hours.",
+        source_uri="./data/doc3.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.7,
+        rank=3,
+    )
+    # Distinct content, but low relevance score
+    item_4 = SimpleNamespace(
+        id="item-4",
+        package_id="pkg-dup",
+        project_id="proj-1",
+        chunk_id="chunk-4",
+        document_id="doc-4",
+        document_version_id="ver-4",
+        source_id="src-4",
+        content="Warehouse inventory audits occur quarterly across regional distribution hubs.",
+        source_uri="./data/doc4.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.12,
+        rank=4,
+    )
+
+    result = evaluate_context_package(
+        package,
+        [item_1, item_2, item_3, item_4],
+        as_of=as_of,
+        max_age_hours=24,
+        min_relevance_score=0.25,
+        near_duplicate_threshold=0.8,
+    )
+
+    assert result.status == "issues_found"
+    rules = [issue.rule for issue in result.issues]
+    assert "exact_duplicate_content" in rules
+    assert "near_duplicate_content" in rules
+    assert "low_relevance_score" in rules
+
+    exact_issues = [issue for issue in result.issues if issue.rule == "exact_duplicate_content"]
+    assert len(exact_issues) == 1
+    assert exact_issues[0].category == "duplication"
+    assert exact_issues[0].severity == "warning"
+    assert [entry["context_item_id"] for entry in exact_issues[0].evidence] == ["item-1", "item-2"]
+
+    near_issues = [issue for issue in result.issues if issue.rule == "near_duplicate_content"]
+    assert len(near_issues) >= 1
+    assert near_issues[0].category == "duplication"
+    assert near_issues[0].severity == "warning"
+    # Exact duplicate pair (item-1, item-2) must not be emitted as near-duplicate
+    near_pairs = {
+        tuple(entry["context_item_id"] for entry in issue.evidence)
+        for issue in near_issues
+    }
+    assert ("item-1", "item-2") not in near_pairs
+
+    rel_issues = [issue for issue in result.issues if issue.rule == "low_relevance_score"]
+    assert len(rel_issues) == 1
+    assert rel_issues[0].category == "relevance"
+    assert rel_issues[0].severity == "warning"
+    assert rel_issues[0].context_item_id == "item-4"
+    assert rel_issues[0].evidence[0]["relevance_score"] == 0.12
+    assert rel_issues[0].evidence[0]["min_relevance_score"] == 0.25
+
+
+def test_evaluate_distinct_overlapping_chunks_below_threshold_pass() -> None:
+    package = SimpleNamespace(id="pkg-ok", project_id="proj-1")
+    as_of = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    fresh_ts = as_of - timedelta(hours=1)
+
+    chunk_0 = SimpleNamespace(
+        id="item-0",
+        package_id="pkg-ok",
+        project_id="proj-1",
+        chunk_id="chunk-0",
+        document_id="doc-1",
+        document_version_id="ver-1",
+        source_id="src-1",
+        content="Section one covers account onboarding steps and initial verification checks for new users.",
+        source_uri="./data/guide.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.75,
+        rank=1,
+    )
+    chunk_1 = SimpleNamespace(
+        id="item-1",
+        package_id="pkg-ok",
+        project_id="proj-1",
+        chunk_id="chunk-1",
+        document_id="doc-1",
+        document_version_id="ver-1",
+        source_id="src-1",
+        content="New users then configure billing alerts, webhook retries, and retention policies.",
+        source_uri="./data/guide.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.65,
+        rank=2,
+    )
+
+    result = evaluate_context_package(
+        package,
+        [chunk_0, chunk_1],
+        as_of=as_of,
+        max_age_hours=24,
+        min_relevance_score=0.2,
+        near_duplicate_threshold=0.8,
+    )
+    assert result.status == "passed"
+    assert result.issues == []
+
+
+def test_validate_api_detects_duplicates_and_low_relevance_via_request_policy(
+    client: TestClient,
+    db_session_factory,
+) -> None:
+    created = _make_package_with_items(
+        client,
+        project_name="Slice 2 API Project",
+        source_name="policy-a",
+        location="./data/policy-a.txt",
+        source_timestamp="2026-10-15T10:00:00Z",
+        content="Active customers receive priority support and dedicated incident response.",
+        query="active customer priority support",
+    )
+    package_id = created["package"]["id"]
+    project_id = created["project"]["id"]
+    base_item = created["package"]["items"][0]
+
+    # Add an exact duplicate snapshot item and a low-relevance distinct snapshot item
+    with db_session_factory() as db:
+        db.add(
+            ContextItem(
+                package_id=package_id,
+                chunk_id=base_item["chunk_id"],
+                project_id=project_id,
+                document_id=base_item["document_id"],
+                document_version_id=base_item["document_version_id"],
+                source_id=base_item["source_id"],
+                content=base_item["content"],
+                source_uri=base_item["source_uri"],
+                source_timestamp=datetime(2026, 10, 15, 10, 0, 0, tzinfo=timezone.utc),
+                relevance_score=0.5,
+                rank=2,
+            )
+        )
+        db.add(
+            ContextItem(
+                package_id=package_id,
+                chunk_id=base_item["chunk_id"],
+                project_id=project_id,
+                document_id=base_item["document_id"],
+                document_version_id=base_item["document_version_id"],
+                source_id=base_item["source_id"],
+                content="Unrelated office parking permit schedule for campus visitors.",
+                source_uri=base_item["source_uri"],
+                source_timestamp=datetime(2026, 10, 15, 10, 0, 0, tzinfo=timezone.utc),
+                relevance_score=0.15,
+                rank=3,
+            )
+        )
+        db.commit()
+
+    response = client.post(
+        f"/api/v1/context-packages/{package_id}/validate",
+        json={
+            "as_of": "2026-10-16T10:00:00Z",
+            "max_age_hours": 48,
+            "min_relevance_score": 0.3,
+            "near_duplicate_threshold": 0.85,
+        },
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["status"] == "issues_found"
+    rules = {issue["rule"] for issue in payload["issues"]}
+    assert "exact_duplicate_content" in rules
+    assert "low_relevance_score" in rules
+    assert payload["metadata"]["min_relevance_score"] == 0.3
+    assert payload["metadata"]["near_duplicate_threshold"] == 0.85
+
+
+def test_evaluate_structured_json_contradiction_and_distinct_subjects() -> None:
+    package = SimpleNamespace(
+        id="pkg-contra",
+        project_id="proj-1",
+        query="customer status tier",
+    )
+    as_of = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    ts_old = as_of - timedelta(hours=10)
+    ts_new = as_of - timedelta(hours=2)
+
+    item_1 = SimpleNamespace(
+        id="item-1",
+        package_id="pkg-contra",
+        project_id="proj-1",
+        chunk_id="chunk-1",
+        document_id="doc-1",
+        document_version_id="ver-1",
+        source_id="src-1",
+        content='{"customer_id":"C-101","status":"active","tier":"gold"}',
+        source_uri="./data/crm-oct10.json",
+        source_timestamp=ts_old,
+        relevance_score=0.9,
+        rank=1,
+    )
+    item_2 = SimpleNamespace(
+        id="item-2",
+        package_id="pkg-contra",
+        project_id="proj-1",
+        chunk_id="chunk-2",
+        document_id="doc-2",
+        document_version_id="ver-2",
+        source_id="src-2",
+        content='{"customer_id":"C-101","status":"cancelled","tier":"gold"}',
+        source_uri="./data/crm-oct20.json",
+        source_timestamp=ts_new,
+        relevance_score=0.88,
+        rank=2,
+    )
+    # Different customer_id -> must NOT conflict with C-101
+    item_3 = SimpleNamespace(
+        id="item-3",
+        package_id="pkg-contra",
+        project_id="proj-1",
+        chunk_id="chunk-3",
+        document_id="doc-3",
+        document_version_id="ver-3",
+        source_id="src-3",
+        content='{"customer_id":"C-202","status":"suspended","tier":"silver"}',
+        source_uri="./data/crm-c202.json",
+        source_timestamp=ts_new,
+        relevance_score=0.75,
+        rank=3,
+    )
+
+    result = evaluate_context_package(
+        package,
+        [item_1, item_2, item_3],
+        as_of=as_of,
+        max_age_hours=24,
+        min_query_coverage=0.5,
+    )
+
+    contradictions = [i for i in result.issues if i.rule == "structured_claim_contradiction"]
+    assert len(contradictions) == 1
+    issue = contradictions[0]
+    assert issue.category == "contradiction"
+    assert issue.severity == "error"
+    assert len(issue.evidence) == 2
+    assert issue.evidence[0]["subject"] == "customer_id=C-101"
+    assert issue.evidence[0]["field"] == "status"
+    assert {entry["claim_value"] for entry in issue.evidence} == {"active", "cancelled"}
+    assert {entry["document_id"] for entry in issue.evidence} == {"doc-1", "doc-2"}
+
+
+def test_evaluate_structured_kv_contradiction_ignores_free_text() -> None:
+    package = SimpleNamespace(
+        id="pkg-kv",
+        project_id="proj-1",
+        query="refund window policy",
+    )
+    as_of = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    fresh_ts = as_of - timedelta(hours=1)
+
+    kv_1 = SimpleNamespace(
+        id="item-kv-1",
+        package_id="pkg-kv",
+        project_id="proj-1",
+        chunk_id="chunk-1",
+        document_id="doc-1",
+        document_version_id="ver-1",
+        source_id="src-1",
+        content="policy_id: refund-standard\nrefund_window_days: 5\nsupport_tier: priority",
+        source_uri="./data/policy-v1.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.9,
+        rank=1,
+    )
+    kv_2 = SimpleNamespace(
+        id="item-kv-2",
+        package_id="pkg-kv",
+        project_id="proj-1",
+        chunk_id="chunk-2",
+        document_id="doc-2",
+        document_version_id="ver-2",
+        source_id="src-2",
+        content="policy_id: refund-standard\nrefund_window_days: 14\nsupport_tier: priority",
+        source_uri="./data/policy-v2.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.85,
+        rank=2,
+    )
+    # Arbitrary free text must NOT be parsed as structured contradictions
+    prose_1 = SimpleNamespace(
+        id="item-prose-1",
+        package_id="pkg-kv",
+        project_id="proj-1",
+        chunk_id="chunk-3",
+        document_id="doc-3",
+        document_version_id="ver-3",
+        source_id="src-3",
+        content="Note: Active customers receive priority support and refunds are handled quickly.",
+        source_uri="./data/notes-1.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.7,
+        rank=3,
+    )
+    prose_2 = SimpleNamespace(
+        id="item-prose-2",
+        package_id="pkg-kv",
+        project_id="proj-1",
+        chunk_id="chunk-4",
+        document_id="doc-4",
+        document_version_id="ver-4",
+        source_id="src-4",
+        content="Note: Standard customers wait for manual escalation during peak periods.",
+        source_uri="./data/notes-2.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.65,
+        rank=4,
+    )
+
+    result = evaluate_context_package(
+        package,
+        [kv_1, kv_2, prose_1, prose_2],
+        as_of=as_of,
+        max_age_hours=24,
+        min_query_coverage=0.5,
+    )
+    contradictions = [i for i in result.issues if i.rule == "structured_claim_contradiction"]
+    assert len(contradictions) == 1
+    assert contradictions[0].evidence[0]["field"] == "refund_window_days"
+    assert {entry["claim_value"] for entry in contradictions[0].evidence} == {"5", "14"}
+
+
+def test_evaluate_evidence_coverage_metrics_and_low_coverage_warning() -> None:
+    package = SimpleNamespace(
+        id="pkg-cov",
+        project_id="proj-1",
+        query="refund policy sla escalation",
+    )
+    as_of = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    fresh_ts = as_of - timedelta(hours=1)
+
+    item = SimpleNamespace(
+        id="item-cov-1",
+        package_id="pkg-cov",
+        project_id="proj-1",
+        chunk_id="chunk-1",
+        document_id="doc-1",
+        document_version_id="ver-1",
+        source_id="src-1",
+        content="Our refund policy guarantees processing within five business days.",
+        source_uri="./data/refund.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.8,
+        rank=1,
+    )
+
+    result = evaluate_context_package(
+        package,
+        [item],
+        as_of=as_of,
+        max_age_hours=24,
+        min_query_coverage=0.75,
+    )
+    assert result.coverage["item_count"] == 1
+    assert result.coverage["unique_documents"] == 1
+    assert result.coverage["unique_sources"] == 1
+    assert result.coverage["query_terms_total"] == 4
+    assert result.coverage["query_terms_covered"] == 2
+    assert result.coverage["missing_query_terms"] == ["escalation", "sla"]
+    assert result.coverage["query_term_coverage"] == 0.5
+    assert result.coverage["definitions"]
+    assert result.coverage["limits"]
+
+    cov_issues = [i for i in result.issues if i.rule == "insufficient_query_term_coverage"]
+    assert len(cov_issues) == 1
+    assert cov_issues[0].category == "coverage"
+    assert cov_issues[0].severity == "warning"
+
+
+def test_validate_api_detects_structured_contradiction_and_returns_coverage(
+    client: TestClient,
+) -> None:
+    project = client.post("/api/v1/projects", json={"name": "Slice 3 Contradiction Project"}).json()
+    src_a = client.post(
+        "/api/v1/sources",
+        json={"project_id": project["id"], "name": "crm-a", "source_type": "json", "location": "./crm-a.json"},
+    ).json()
+    src_b = client.post(
+        "/api/v1/sources",
+        json={"project_id": project["id"], "name": "crm-b", "source_type": "json", "location": "./crm-b.json"},
+    ).json()
+
+    doc_a = client.post(
+        "/api/v1/documents",
+        json={
+            "project_id": project["id"],
+            "source_id": src_a["id"],
+            "title": "Customer Record A",
+            "content_type": "json",
+            "content": '{"customer_id": "C-101", "status": "active"}',
+            "source_timestamp": "2026-10-10T10:00:00Z",
+        },
+    ).json()
+    doc_b = client.post(
+        "/api/v1/documents",
+        json={
+            "project_id": project["id"],
+            "source_id": src_b["id"],
+            "title": "Customer Record B",
+            "content_type": "json",
+            "content": '{"customer_id": "C-101", "status": "cancelled"}',
+            "source_timestamp": "2026-10-15T10:00:00Z",
+        },
+    ).json()
+
+    for doc_id in (doc_a["id"], doc_b["id"]):
+        client.post(f"/api/v1/documents/{doc_id}/chunks", json={"chunk_size": 500, "overlap": 0})
+        client.post(f"/api/v1/documents/{doc_id}/embeddings")
+
+    package = client.post(
+        "/api/v1/context-packages",
+        json={"project_id": project["id"], "query": "C-101 status", "limit": 5},
+    ).json()
+
+    response = client.post(
+        f"/api/v1/context-packages/{package['id']}/validate",
+        json={"as_of": "2026-10-16T10:00:00Z", "max_age_hours": 240, "min_query_coverage": 0.5},
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["status"] == "issues_found"
+    assert payload["coverage"]["unique_documents"] == 2
+    assert payload["coverage"]["unique_sources"] == 2
+    assert payload["coverage"]["query_term_coverage"] > 0.0
+    assert payload["metadata"]["min_query_coverage"] == 0.5
+
+    contradictions = [i for i in payload["issues"] if i["rule"] == "structured_claim_contradiction"]
+    assert len(contradictions) == 1
+    assert contradictions[0]["severity"] == "error"
+    assert {e["claim_value"] for e in contradictions[0]["evidence"]} == {"active", "cancelled"}
+
+
+def test_untrusted_json_nan_and_oversized_text_are_handled_safely() -> None:
+    package = SimpleNamespace(
+        id="pkg-sec",
+        project_id="proj-1",
+        query="policy status",
+    )
+    as_of = datetime(2026, 10, 20, 10, 0, 0, tzinfo=timezone.utc)
+    fresh_ts = as_of - timedelta(hours=1)
+
+    # Non-finite floats in JSON must not raise or become structured claims
+    nan_item_1 = SimpleNamespace(
+        id="item-nan-1",
+        package_id="pkg-sec",
+        project_id="proj-1",
+        chunk_id="chunk-1",
+        document_id="doc-1",
+        document_version_id="ver-1",
+        source_id="src-1",
+        content='{"policy_id":"p1","limit":NaN}',
+        source_uri="./data/nan1.json",
+        source_timestamp=fresh_ts,
+        relevance_score=0.8,
+        rank=1,
+    )
+    nan_item_2 = SimpleNamespace(
+        id="item-nan-2",
+        package_id="pkg-sec",
+        project_id="proj-1",
+        chunk_id="chunk-2",
+        document_id="doc-2",
+        document_version_id="ver-2",
+        source_id="src-2",
+        content='{"policy_id":"p1","limit":Infinity}',
+        source_uri="./data/nan2.json",
+        source_timestamp=fresh_ts,
+        relevance_score=0.8,
+        rank=2,
+    )
+    # Oversized near-identical items (>4000 chars) still trigger token-based near-duplicate safely
+    large_prefix = " ".join(f"policy_clause_{i}" for i in range(400)) + " "
+    big_item_1 = SimpleNamespace(
+        id="item-big-1",
+        package_id="pkg-sec",
+        project_id="proj-1",
+        chunk_id="chunk-3",
+        document_id="doc-3",
+        document_version_id="ver-3",
+        source_id="src-3",
+        content=large_prefix + "alpha",
+        source_uri="./data/big1.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.8,
+        rank=3,
+    )
+    big_item_2 = SimpleNamespace(
+        id="item-big-2",
+        package_id="pkg-sec",
+        project_id="proj-1",
+        chunk_id="chunk-4",
+        document_id="doc-4",
+        document_version_id="ver-4",
+        source_id="src-4",
+        content=large_prefix + "beta",
+        source_uri="./data/big2.txt",
+        source_timestamp=fresh_ts,
+        relevance_score=0.8,
+        rank=4,
+    )
+
+    result = evaluate_context_package(
+        package,
+        [nan_item_1, nan_item_2, big_item_1, big_item_2],
+        as_of=as_of,
+        max_age_hours=24,
+        min_query_coverage=0.5,
+    )
+    rules = {issue.rule for issue in result.issues}
+    assert "structured_claim_contradiction" not in rules
+    near_dups = [issue for issue in result.issues if issue.rule == "near_duplicate_content"]
+    big_near_dups = [issue for issue in near_dups if issue.context_item_id == "item-big-1"]
+    assert len(big_near_dups) == 1
+    assert big_near_dups[0].evidence[1]["sequence_similarity"] is None
+
+
+def test_validate_rejects_invalid_policy_bounds_with_422(client: TestClient) -> None:
+    created = _make_package_with_items(
+        client,
+        project_name="Validation 422 Bounds Project",
+        source_name="bounds-source",
+    )
+    package_id = created["package"]["id"]
+
+    for bad_payload in (
+        {"max_age_hours": 0},
+        {"min_relevance_score": 1.5},
+        {"near_duplicate_threshold": 0.0},
+        {"min_query_coverage": -0.1},
+    ):
+        response = client.post(f"/api/v1/context-packages/{package_id}/validate", json=bad_payload)
+        assert response.status_code == 422
+
+
+def test_validate_synthetic_multi_issue_dataset_end_to_end(client: TestClient) -> None:
+    project = client.post("/api/v1/projects", json={"name": "Synthetic Multi-Issue Project"}).json()
+    src_dated = client.post(
+        "/api/v1/sources",
+        json={"project_id": project["id"], "name": "crm-dated", "source_type": "json", "location": "./crm.json"},
+    ).json()
+    src_undated = client.post(
+        "/api/v1/sources",
+        json={"project_id": project["id"], "name": "notes-undated", "source_type": "text"},
+    ).json()
+
+    docs = [
+        # Stale + conflicting status="active"
+        {
+            "project_id": project["id"],
+            "source_id": src_dated["id"],
+            "title": "CRM Snapshot Old",
+            "content_type": "json",
+            "content": '{"customer_id": "C-900", "status": "active", "tier": "gold"}',
+            "source_timestamp": "2026-10-01T10:00:00Z",
+        },
+        # Fresh + conflicting status="cancelled"
+        {
+            "project_id": project["id"],
+            "source_id": src_dated["id"],
+            "title": "CRM Snapshot New",
+            "content_type": "json",
+            "content": '{"customer_id": "C-900", "status": "cancelled", "tier": "gold"}',
+            "source_timestamp": "2026-10-19T10:00:00Z",
+        },
+        # Duplicate of CRM Snapshot New
+        {
+            "project_id": project["id"],
+            "source_id": src_dated["id"],
+            "title": "CRM Snapshot New Copy",
+            "content_type": "json",
+            "content": '{"customer_id": "C-900", "status": "cancelled", "tier": "gold"}',
+            "source_timestamp": "2026-10-19T10:00:00Z",
+        },
+        # Missing source_uri and missing source_timestamp
+        {
+            "project_id": project["id"],
+            "source_id": src_undated["id"],
+            "title": "Undated Escalation Note",
+            "content_type": "text",
+            "content": "Customer C-900 escalation requires billing review.",
+        },
+    ]
+
+    for doc_payload in docs:
+        doc = client.post("/api/v1/documents", json=doc_payload).json()
+        client.post(f"/api/v1/documents/{doc['id']}/chunks", json={"chunk_size": 500, "overlap": 0})
+        client.post(f"/api/v1/documents/{doc['id']}/embeddings")
+
+    package = client.post(
+        "/api/v1/context-packages",
+        json={"project_id": project["id"], "query": "C-900 status sla", "limit": 10},
+    ).json()
+
+    validate_res = client.post(
+        f"/api/v1/context-packages/{package['id']}/validate",
+        json={
+            "project_id": project["id"],
+            "as_of": "2026-10-20T10:00:00Z",
+            "max_age_hours": 72,
+            "min_relevance_score": 0.4,
+            "min_query_coverage": 0.9,
+        },
+    )
+    assert validate_res.status_code == 201
+    report = validate_res.json()
+    assert report["status"] == "issues_found"
+    assert report["items_checked"] == 4
+    rules = {issue["rule"] for issue in report["issues"]}
+    assert {
+        "stale_source_timestamp",
+        "missing_source_timestamp",
+        "missing_source_uri",
+        "exact_duplicate_content",
+        "structured_claim_contradiction",
+        "insufficient_query_term_coverage",
+    } <= rules
+    assert report["summary"]["issues"] == len(report["issues"])
+    assert report["summary"]["errors"] >= 1
+    assert report["coverage"]["missing_query_terms"] == ["sla"]
+
+    reloaded = client.get(
+        f"/api/v1/validation-runs/{report['id']}",
+        params={"project_id": project["id"]},
+    )
+    assert reloaded.status_code == 200
+    assert reloaded.json()["id"] == report["id"]
+    assert len(reloaded.json()["issues"]) == len(report["issues"])
+

@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     VALIDATION_MAX_AGE_HOURS: int = 168
+    VALIDATION_MIN_RELEVANCE_SCORE: float = 0.2
+    VALIDATION_NEAR_DUPLICATE_THRESHOLD: float = 0.8
+    VALIDATION_MIN_QUERY_COVERAGE: float = 0.5
 
     model_config = SettingsConfigDict(
         env_file=".env",

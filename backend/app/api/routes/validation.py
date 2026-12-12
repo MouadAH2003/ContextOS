@@ -50,6 +50,7 @@ def _run_payload(run: ValidationRun) -> dict:
         "max_age_hours": run.max_age_hours,
         "items_checked": run.items_checked,
         "summary": run.summary_json,
+        "coverage": (run.run_metadata or {}).get("coverage"),
         "metadata": run.run_metadata,
         "created_at": run.created_at,
         "issues": [_issue_payload(issue) for issue in run.issues],
@@ -75,6 +76,9 @@ def validate_context_package(
             project_id=payload.project_id,
             as_of=payload.as_of,
             max_age_hours=payload.max_age_hours,
+            min_relevance_score=payload.min_relevance_score,
+            near_duplicate_threshold=payload.near_duplicate_threshold,
+            min_query_coverage=payload.min_query_coverage,
         )
     except PackageNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error

@@ -159,6 +159,51 @@ def main() -> int:
             else:
                 failed += 1
 
+            status, validation_run = request(
+                "POST",
+                f"/context-packages/{package_id}/validate",
+                {
+                    "project_id": project_id,
+                    "as_of": "2026-10-16T10:00:00Z",
+                    "max_age_hours": 48,
+                    "min_relevance_score": 0.2,
+                    "min_query_coverage": 0.5,
+                },
+            )
+            check("validate context package", status, 201)
+            run_id = validation_run.get("id") if isinstance(validation_run, dict) else None
+            val_ok = (
+                isinstance(validation_run, dict)
+                and validation_run.get("package_id") == package_id
+                and validation_run.get("status") in {"passed", "issues_found"}
+                and isinstance(validation_run.get("coverage"), dict)
+            )
+            print(f"{'PASS' if val_ok else 'FAIL'} - validation run returns status and coverage metrics")
+            if val_ok:
+                passed += 1
+            else:
+                failed += 1
+
+            if run_id:
+                status, fetched_run = request(
+                    "GET",
+                    f"/validation-runs/{run_id}?project_id={project_id}",
+                )
+                check("inspect validation run", status, 200)
+                status, listed_runs = request(
+                    "GET",
+                    f"/context-packages/{package_id}/validation-runs?project_id={project_id}",
+                )
+                check("list package validation runs", status, 200)
+                listed_ok = isinstance(listed_runs, list) and any(
+                    entry.get("id") == run_id for entry in listed_runs
+                )
+                print(f"{'PASS' if listed_ok else 'FAIL'} - validation run appears in package run history")
+                if listed_ok:
+                    passed += 1
+                else:
+                    failed += 1
+
         status, invalid_json = request("POST", "/documents", {
             "project_id": project_id,
             "source_id": source_id,
