@@ -4,7 +4,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.core.database import Base
-from app.models import Project, Source
+import app.models  # noqa: F401 - register all declarative models for Alembic metadata
 
 config = context.config
 

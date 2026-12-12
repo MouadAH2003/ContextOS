@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from .api.routes import chunks, documents, health, projects, retrieval, sources
+from .api.routes import chunks, documents, health, projects, retrieval, sources, validation
 from .core.config import get_settings
 from .core.database import Base, engine
 
@@ -27,6 +27,7 @@ app.include_router(sources.router, prefix=settings.API_V1_PREFIX)
 app.include_router(documents.router, prefix=settings.API_V1_PREFIX)
 app.include_router(chunks.router, prefix=settings.API_V1_PREFIX)
 app.include_router(retrieval.router, prefix=settings.API_V1_PREFIX)
+app.include_router(validation.router, prefix=settings.API_V1_PREFIX)
 
 
 @app.get("/")

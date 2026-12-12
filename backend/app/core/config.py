@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str | None = None
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    VALIDATION_MAX_AGE_HOURS: int = 168
 
     model_config = SettingsConfigDict(
         env_file=".env",

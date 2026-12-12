@@ -3,6 +3,7 @@ from .document import Document, DocumentVersion
 from .source import Source
 from .chunk import DocumentChunk
 from .retrieval import ChunkEmbedding, ContextPackage, ContextItem
+from .validation import ValidationIssue, ValidationRun
 
 __all__ = [
     "Project",
@@ -13,4 +14,6 @@ __all__ = [
     "ChunkEmbedding",
     "ContextPackage",
     "ContextItem",
+    "ValidationRun",
+    "ValidationIssue",
 ]
