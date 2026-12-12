@@ -166,11 +166,16 @@ def _normalize_scalar(value: Any) -> tuple[str, str] | None:
     return None
 
 
-def _resolve_subject(fields: dict[str, str]) -> str:
+def _resolve_subject(fields: dict[str, str], item: ContextItemSnapshotLike) -> str:
     for id_key in IDENTIFIER_KEYS:
         if id_key in fields and fields[id_key]:
             return f"{id_key}={fields[id_key]}"
-    return "global"
+    # Without an identifier, claims can only be compared within the same document
+    # (for example across its versions). Records from unrelated documents that share
+    # a field name such as "status" must not be treated as describing the same subject.
+    if not _is_blank(item.document_id):
+        return f"document={item.document_id}"
+    return f"context_item={item.id}"
 
 
 def _extract_json_claims(item: ContextItemSnapshotLike, canonical: str) -> list[StructuredClaim] | None:
@@ -202,7 +207,7 @@ def _extract_json_claims(item: ContextItemSnapshotLike, canonical: str) -> list[
             continue
         scalar_raw[key] = (raw_str, norm_str)
 
-    subject = _resolve_subject(subject_candidates)
+    subject = _resolve_subject(subject_candidates, item)
     return [
         StructuredClaim(
             item=item,
@@ -244,7 +249,7 @@ def _extract_kv_claims(item: ContextItemSnapshotLike, canonical: str) -> list[St
             continue
         claim_pairs.append((key, value, value.lower()))
 
-    subject = _resolve_subject(subject_candidates)
+    subject = _resolve_subject(subject_candidates, item)
     return [
         StructuredClaim(
             item=item,
@@ -679,6 +684,7 @@ def _compute_evidence_coverage(
             "Lexical token matching does not measure semantic entailment, stemming, or synonyms.",
             "Unique document and source counts reflect only the saved context-package snapshot, not unretrieved corpus items.",
             "Structured contradiction extraction evaluates JSON objects and explicit key:value / key=value lines only, not free-form prose.",
+            "Structured claims without an identifier key are compared only within the same document.",
         ],
     }
 
@@ -823,9 +829,10 @@ def evaluate_context_package(
     )
 
 
-def _build_issue_record(run: ValidationRun, finding: ValidationFinding) -> ValidationIssue:
+def _build_issue_record(run: ValidationRun, finding: ValidationFinding, position: int) -> ValidationIssue:
     return ValidationIssue(
         run_id=run.id,
+        position=position,
         project_id=run.project_id,
         package_id=run.package_id,
         context_item_id=finding.context_item_id,
@@ -931,8 +938,8 @@ def run_package_validation(
     try:
         db.add(run)
         db.flush()
-        for finding in evaluation.issues:
-            db.add(_build_issue_record(run, finding))
+        for position, finding in enumerate(evaluation.issues):
+            db.add(_build_issue_record(run, finding, position))
         db.commit()
     except Exception:
         db.rollback()

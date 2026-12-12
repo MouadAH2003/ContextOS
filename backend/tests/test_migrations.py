@@ -29,6 +29,7 @@ def test_provenance_migration_adds_columns_to_existing_schema(tmp_path: Path) ->
     assert "document_chunks" in table_names
     assert {"chunk_embeddings", "context_packages", "context_items"} <= table_names
     assert {"validation_runs", "validation_issues"} <= table_names
+    assert "position" in {column["name"] for column in inspector.get_columns("validation_issues")}
     engine.dispose()
 
 
