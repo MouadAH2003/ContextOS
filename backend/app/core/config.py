@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     VALIDATION_MIN_RELEVANCE_SCORE: float = 0.2
     VALIDATION_NEAR_DUPLICATE_THRESHOLD: float = 0.8
     VALIDATION_MIN_QUERY_COVERAGE: float = 0.5
+    CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     model_config = SettingsConfigDict(
         env_file=".env",

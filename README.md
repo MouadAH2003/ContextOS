@@ -58,6 +58,14 @@ The repository includes:
    ```bash
    curl http://localhost:8000/api/v1/health
    ```
+7. Start the Phase 5 Context Inspector frontend:
+   ```bash
+   cd frontend
+   cp .env.example .env.local
+   npm install
+   npm run dev
+   ```
+   Open `http://localhost:3000`.
 
 ## Testing
 

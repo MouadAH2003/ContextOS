@@ -1,6 +1,6 @@
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from ...core.database import get_db
@@ -14,8 +14,17 @@ router = APIRouter()
 
 
 @router.get("/documents", response_model=list[DocumentRead], tags=["documents"])
-def list_documents(db: Session = Depends(get_db)) -> list[dict]:
-    documents = db.query(Document).order_by(Document.created_at.desc()).all()
+def list_documents(
+    project_id: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    query = db.query(Document)
+    if project_id is not None:
+        project = db.query(Project).filter(Project.id == project_id).first()
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found.")
+        query = query.filter(Document.project_id == project_id)
+    documents = query.order_by(Document.created_at.desc()).all()
     return [
         {
             "id": doc.id,

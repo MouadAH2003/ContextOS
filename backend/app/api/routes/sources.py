@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from ...core.database import get_db
@@ -10,8 +10,17 @@ router = APIRouter()
 
 
 @router.get("/sources", response_model=list[SourceRead], tags=["sources"])
-def list_sources(db: Session = Depends(get_db)) -> list[Source]:
-    return db.query(Source).order_by(Source.created_at.desc()).all()
+def list_sources(
+    project_id: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> list[Source]:
+    query = db.query(Source)
+    if project_id is not None:
+        project = db.query(Project).filter(Project.id == project_id).first()
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found.")
+        query = query.filter(Source.project_id == project_id)
+    return query.order_by(Source.created_at.desc()).all()
 
 
 @router.post(
