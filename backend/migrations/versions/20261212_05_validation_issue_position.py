@@ -17,13 +17,12 @@ def _issue_columns() -> set[str]:
 def upgrade() -> None:
     columns = _issue_columns()
     if columns and "position" not in columns:
-        with op.batch_alter_table("validation_issues") as batch_op:
-            batch_op.add_column(
-                sa.Column("position", sa.Integer(), nullable=False, server_default="0")
-            )
+        op.add_column(
+            "validation_issues",
+            sa.Column("position", sa.Integer(), nullable=False, server_default="0"),
+        )
 
 
 def downgrade() -> None:
     if "position" in _issue_columns():
-        with op.batch_alter_table("validation_issues") as batch_op:
-            batch_op.drop_column("position")
+        op.drop_column("validation_issues", "position")
