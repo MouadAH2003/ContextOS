@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ContextInspector } from "@/components/ContextInspector";
 import { ExplorerSidebar } from "@/components/ExplorerSidebar";
 import { TopBar } from "@/components/TopBar";
@@ -32,6 +32,7 @@ import type {
 export default function HomePage() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(true);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -46,7 +47,14 @@ export default function HomePage() {
   const [validationError, setValidationError] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
+  // Each loader bumps its counter; a response is applied only if no newer request started since.
+  // This stops a slow response for a previous project or package from overwriting the current one.
+  const workspaceRequestRef = useRef(0);
+  const runsRequestRef = useRef(0);
+  const currentPackageIdRef = useRef("");
+
   const loadBootstrap = useCallback(async () => {
+    setCheckingHealth(true);
     try {
       const h = await getHealth();
       setHealth(h);
@@ -54,6 +62,8 @@ export default function HomePage() {
     } catch (err) {
       setHealth(null);
       setHealthError(err instanceof Error ? err.message : "Health check failed.");
+    } finally {
+      setCheckingHealth(false);
     }
 
     try {
@@ -69,6 +79,7 @@ export default function HomePage() {
   }, []);
 
   const loadProjectWorkspace = useCallback(async (projectId: string) => {
+    const requestId = ++workspaceRequestRef.current;
     if (!projectId) {
       setSources([]);
       setDocuments([]);
@@ -83,6 +94,7 @@ export default function HomePage() {
         listDocuments(projectId),
         listContextPackages(projectId),
       ]);
+      if (requestId !== workspaceRequestRef.current) return;
       setSources(srcList);
       setDocuments(docList);
       setPackages(pkgList);
@@ -91,11 +103,13 @@ export default function HomePage() {
       );
       setGlobalError(null);
     } catch (err) {
+      if (requestId !== workspaceRequestRef.current) return;
       setGlobalError(err instanceof Error ? err.message : "Failed to load project workspace.");
     }
   }, []);
 
   const loadPackageRuns = useCallback(async (packageId: string, projectId: string) => {
+    const requestId = ++runsRequestRef.current;
     if (!packageId || !projectId) {
       setValidationRuns([]);
       setActiveRunId("");
@@ -104,10 +118,12 @@ export default function HomePage() {
 
     try {
       const runs = await listPackageValidationRuns(packageId, projectId);
+      if (requestId !== runsRequestRef.current) return;
       setValidationRuns(runs);
       setActiveRunId((prev) => (prev && runs.some((r) => r.id === prev) ? prev : (runs[0]?.id ?? "")));
       setValidationError(null);
     } catch (err) {
+      if (requestId !== runsRequestRef.current) return;
       setValidationError(err instanceof Error ? err.message : "Failed to load validation runs.");
     }
   }, []);
@@ -121,6 +137,7 @@ export default function HomePage() {
   }, [selectedProjectId, loadProjectWorkspace]);
 
   useEffect(() => {
+    currentPackageIdRef.current = selectedPackageId;
     void loadPackageRuns(selectedPackageId, selectedProjectId);
   }, [selectedPackageId, selectedProjectId, loadPackageRuns]);
 
@@ -182,13 +199,17 @@ export default function HomePage() {
 
   async function handleRunValidation(policy: ValidationPolicyInput) {
     if (!selectedPackageId) return;
+    const packageId = selectedPackageId;
     setValidating(true);
     setValidationError(null);
     try {
-      const run = await validateContextPackage(selectedPackageId, policy);
+      const run = await validateContextPackage(packageId, policy);
+      // Only show the run if the user is still looking at the package it was made for.
+      if (currentPackageIdRef.current !== packageId) return;
       setValidationRuns((prev) => [run, ...prev]);
       setActiveRunId(run.id);
     } catch (err) {
+      if (currentPackageIdRef.current !== packageId) return;
       setValidationError(err instanceof Error ? err.message : "Validation request failed.");
     } finally {
       setValidating(false);
@@ -203,6 +224,7 @@ export default function HomePage() {
       <TopBar
         health={health}
         healthError={healthError}
+        checkingHealth={checkingHealth}
         projects={projects}
         selectedProjectId={selectedProjectId}
         onSelectProject={(projectId) => {

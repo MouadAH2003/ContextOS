@@ -6,6 +6,7 @@ import type { HealthResponse, Project } from "@/lib/types";
 interface TopBarProps {
   health: HealthResponse | null;
   healthError: string | null;
+  checkingHealth?: boolean;
   projects: Project[];
   selectedProjectId: string;
   onSelectProject: (projectId: string) => void;
@@ -15,6 +16,7 @@ interface TopBarProps {
 export function TopBar({
   health,
   healthError,
+  checkingHealth = false,
   projects,
   selectedProjectId,
   onSelectProject,
@@ -52,6 +54,10 @@ export function TopBar({
         </div>
         {health ? (
           <span className="badge badge-ok">API {health.status} · {health.environment}</span>
+        ) : checkingHealth && !healthError ? (
+          <span className="badge" title="Checking the backend health endpoint">
+            Checking API…
+          </span>
         ) : (
           <span className="badge badge-err" title={healthError ?? "Backend unreachable"}>
             API unreachable

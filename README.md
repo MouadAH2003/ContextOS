@@ -69,6 +69,8 @@ The repository includes:
 
 ## Testing
 
+GitHub Actions runs the backend tests (Python 3.12 and 3.13) and the frontend typecheck and build on every push to `main` and on every pull request.
+
 ```bash
 cd backend
 pytest -q

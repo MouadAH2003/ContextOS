@@ -30,6 +30,10 @@ const CATEGORIES: Array<"all" | ValidationCategory> = [
   "completeness",
 ];
 
+function severityRank(severity: string): number {
+  return severity === "error" ? 0 : 1;
+}
+
 function severityBadgeClass(severity: string): string {
   return severity === "error" ? "badge badge-err" : "badge badge-warn";
 }
@@ -75,8 +79,14 @@ export function ContextInspector({
 
   const filteredIssues = useMemo(() => {
     if (!activeRun) return [];
-    if (categoryFilter === "all") return activeRun.issues;
-    return activeRun.issues.filter((issue) => issue.category === categoryFilter);
+    const visible =
+      categoryFilter === "all"
+        ? activeRun.issues
+        : activeRun.issues.filter((issue) => issue.category === categoryFilter);
+    // Show errors (such as contradictions) before warnings, keeping evaluation order within each.
+    return [...visible].sort(
+      (a, b) => severityRank(a.severity) - severityRank(b.severity) || a.position - b.position,
+    );
   }, [activeRun, categoryFilter]);
 
   if (!pkg) {
