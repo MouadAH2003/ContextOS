@@ -1,107 +1,299 @@
 # ContextOS
 
-This workspace contains the Phase 1 foundation, Phase 2 ingestion pipeline, Phase 3 context retrieval engine, and Phase 4 deterministic context validation engine for ContextOS.
+**See exactly what context your AI app is using, where it came from, and whether you can trust it.**
 
-## Included documents
+[![CI](https://github.com/MouadAH2003/ContextOS/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MouadAH2003/ContextOS/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.12 | 3.13](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)](.github/workflows/ci.yml)
 
-- [docs/research/COMPETITIVE_ANALYSIS.md](docs/research/COMPETITIVE_ANALYSIS.md)
-- [docs/product/PRD.md](docs/product/PRD.md)
-- [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md)
-- [docs/architecture/TECHNICAL_DECISIONS.md](docs/architecture/TECHNICAL_DECISIONS.md)
-- [docs/product/ROADMAP.md](docs/product/ROADMAP.md)
+ContextOS is a local-first context debugger for RAG and agent systems. It ingests your documents, assembles the context package a model would receive for a query, saves that package as an immutable snapshot with full provenance, and then validates it: stale facts, missing sources, duplicates, low relevance, weak query coverage and sources that contradict each other. The **Context Inspector** web UI puts the package, its provenance and every issue on one screen.
 
-## Foundation and ingestion
+<!-- SCREENSHOT: Context Inspector
+     Save the image as docs/images/context-inspector.png and replace this comment with:
+     ![Context Inspector](docs/images/context-inspector.png)
+-->
 
-The repository includes:
+---
 
-- FastAPI backend structure
-- SQLAlchemy models and schema layer
-- PostgreSQL with pgvector-enabled Docker image
-- Alembic migrations
-- Project, source, document, and version APIs
-- JSON/text normalization and provenance fingerprints
-- Document chunking and chunk persistence
-- Deterministic local embeddings and provider abstraction
-- Lexical-semantic retrieval
-- Immutable context-package snapshots
-- Project-isolated retrieval and inspection APIs
-- Deterministic context validation engine (provenance, freshness, duplicates, relevance, structured contradictions, evidence coverage)
-- Persisted validation runs and explainable issue reports
-- pytest coverage
+## Contents
+
+- [Why ContextOS](#why-contextos)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Quick start](#quick-start)
+- [Using the API](#using-the-api)
+- [Validation rules](#validation-rules)
+- [Testing and CI](#testing-and-ci)
+- [Project structure](#project-structure)
+- [Roadmap](#roadmap)
+- [Documentation](#documentation)
+- [License](#license)
+
+## Why ContextOS
+
+When an AI answer is wrong, the cause is often the context, not the model. Tracing and evaluation tools show what the model did and how good the output was. They rarely answer the questions that come first:
+
+- What context was actually supplied for this query?
+- Which document, version and source did each piece come from?
+- Is any of it out of date?
+- Do two sources disagree about the same fact?
+- Does the retrieved evidence even cover the question?
+
+ContextOS answers those questions by treating the context package itself as something you can inspect, store and validate.
+
+## Features
+
+**Ingestion with provenance**
+- Projects, sources and documents, with every document tied to a source in the same project.
+- Text and JSON content. JSON is normalized to a canonical form, and every document and chunk gets a SHA-256 fingerprint.
+- Document versions, with the source URI and source timestamp carried through to every chunk.
+
+**Retrieval and context packages**
+- Configurable chunking (size and overlap) that records character offsets.
+- Deterministic local embeddings (32-dimension hashed bag of words), so results are reproducible and need no API key. Embedding the same document twice creates no duplicates.
+- Hybrid ranking: 75% lexical term overlap and 25% cosine similarity.
+- Context packages saved as immutable snapshots. Each item keeps its document, version, source, URI, timestamp, rank and relevance score.
+- Retrieval only searches the requesting project, and sources, documents and packages can all be filtered by project.
+
+**Validation engine**
+- 12 deterministic rules across provenance, freshness, duplication, relevance, contradictions, coverage and completeness ([full list below](#validation-rules)).
+- Contradiction detection on structured claims, from JSON objects and from `key: value` or `key = value` lines.
+- Policy settings per run: `as_of`, `max_age_hours`, `min_relevance_score`, `near_duplicate_threshold` and `min_query_coverage`.
+- Every issue carries a severity, category, rule, evidence and a suggested fix. Runs are saved, so results can be reviewed later.
+- Coverage metrics: unique documents and sources, items with full provenance and timestamps, query terms covered and missed, mean relevance.
+
+**Context Inspector (web UI)**
+- Create projects and sources, and ingest documents (chunked and embedded automatically).
+- Assemble a context package from a query and browse earlier packages.
+- Run validation with your own policy and see a summary, coverage metrics and run history.
+- Issues are listed errors first, with their evidence linked to the context items they point at.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Context Inspector<br/>Next.js 15 · React 19"] -->|REST /api/v1| API["FastAPI"]
+
+    subgraph Backend
+        API --> ING["Ingestion<br/>normalize · fingerprint · version"]
+        ING --> CH["Chunking"]
+        CH --> EMB["Deterministic embeddings"]
+        EMB --> RET["Hybrid retrieval<br/>→ context package snapshot"]
+        RET --> VAL["Validation engine<br/>12 rules · coverage metrics"]
+    end
+
+    Backend --> DB[("SQLite or PostgreSQL<br/>SQLAlchemy · Alembic")]
+```
+
+| Layer | Technology |
+|---|---|
+| API | FastAPI, Pydantic v2 |
+| Storage | SQLAlchemy 2 and Alembic, with SQLite by default or PostgreSQL 16 through Docker Compose |
+| Retrieval | Deterministic local embedding provider, vectors stored as JSON and scored in Python |
+| Frontend | Next.js 15, React 19, TypeScript |
+| CI | GitHub Actions |
+
+The Compose file uses the `pgvector/pgvector:pg16` image so the database is ready for vector search, but embeddings are currently stored as JSON and compared in Python. Moving similarity search into pgvector is on the roadmap. Design notes are in [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) and [TECHNICAL_DECISIONS.md](docs/architecture/TECHNICAL_DECISIONS.md).
 
 ## Quick start
 
-1. Create a local environment file and set a private PostgreSQL password:
-   ```bash
-   cp .env.example .env
-   ```
-2. Start Postgres:
-   ```bash
-   docker compose up -d postgres
-   ```
-3. Install backend dependencies and configure the backend environment:
-   ```bash
-   cd backend
-   cp ../.env .env
-   python -m pip install -r requirements.txt
-   ```
-4. Apply migrations to an existing database:
-   ```bash
-   alembic upgrade head
-   ```
-   New databases are initialized on API startup.
-5. Run the API:
-   ```bash
-   uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-   ```
-6. Verify the health endpoint:
-   ```bash
-   curl http://localhost:8000/api/v1/health
-   ```
-7. Start the Phase 5 Context Inspector frontend:
-   ```bash
-   cd frontend
-   cp .env.example .env.local
-   npm install
-   npm run dev
-   ```
-   Open `http://localhost:3000`.
+You need Python 3.12 or 3.13 and Node.js 22. Docker is only needed if you want PostgreSQL.
 
-## Testing
+### 1. Backend (SQLite, no setup)
 
-GitHub Actions runs the backend tests (Python 3.12 and 3.13) and the frontend typecheck and build on every push to `main` and on every pull request.
+With no `.env` file, the backend uses a local SQLite database (`backend/contextos.db`) and creates the tables on startup.
 
 ```bash
-cd backend
-pytest -q
+git clone https://github.com/MouadAH2003/ContextOS.git
+cd ContextOS/backend
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
 ```
 
-## Automated product validation
+Check that it's up:
 
-With the API running on `http://127.0.0.1:8000`, run:
+```bash
+curl http://127.0.0.1:8000/api/v1/health
+# {"status":"ok","app":"ContextOS","environment":"development"}
+```
+
+Interactive API docs are at http://127.0.0.1:8000/docs.
+
+### 2. Context Inspector
+
+In a second terminal, from the repository root:
+
+```bash
+cd frontend
+cp .env.example .env.local         # points the UI at http://127.0.0.1:8000/api/v1
+npm install
+npm run dev
+```
+
+Open http://localhost:3000. The badge in the top bar turns green once the UI reaches the API.
+
+### Optional: PostgreSQL
+
+```bash
+# from the repository root
+cp .env.example .env               # then set POSTGRES_PASSWORD
+docker compose up -d postgres
+
+cd backend
+cp ../.env .env                    # the backend reads DATABASE_URL from here
+alembic upgrade head               # for an existing database; new ones are created on startup
+uvicorn app.main:app --reload --port 8000
+```
+
+## Using the API
+
+All endpoints live under `/api/v1`. This walk-through creates a project, ingests two versions of a refund policy that disagree, builds a context package and validates it. It uses [`jq`](https://jqlang.org/) to pick out IDs.
+
+```bash
+API=http://127.0.0.1:8000/api/v1
+
+# 1. A project and a source
+PROJECT=$(curl -s -X POST $API/projects -H 'Content-Type: application/json' \
+  -d '{"name":"support-bot","description":"Refund policy assistant"}' | jq -r .id)
+
+SOURCE=$(curl -s -X POST $API/sources -H 'Content-Type: application/json' \
+  -d "{\"project_id\":\"$PROJECT\",\"name\":\"Policy wiki\",\"source_type\":\"wiki\",\"location\":\"https://wiki.example.com/refunds\"}" | jq -r .id)
+
+# 2. Two documents that make conflicting claims about the same policy
+for BODY in 'policy_id: refunds\nrefund_window: 30 days' 'policy_id: refunds\nrefund_window: 14 days'; do
+  DOC=$(curl -s -X POST $API/documents -H 'Content-Type: application/json' \
+    -d "{\"project_id\":\"$PROJECT\",\"source_id\":\"$SOURCE\",\"title\":\"Refund policy\",\"content_type\":\"text\",\"content\":\"$BODY\",\"source_timestamp\":\"2026-12-01T00:00:00Z\"}" | jq -r .id)
+  curl -s -X POST $API/documents/$DOC/chunks -H 'Content-Type: application/json' \
+    -d '{"chunk_size":400,"overlap":50}' > /dev/null
+  curl -s -X POST $API/documents/$DOC/embeddings > /dev/null
+done
+
+# 3. Assemble a context package for a query
+PACKAGE=$(curl -s -X POST $API/context-packages -H 'Content-Type: application/json' \
+  -d "{\"project_id\":\"$PROJECT\",\"query\":\"refund window\",\"limit\":5}" | jq -r .id)
+
+# 4. Validate it as of a fixed date, so the result is reproducible
+curl -s -X POST $API/context-packages/$PACKAGE/validate -H 'Content-Type: application/json' \
+  -d "{\"project_id\":\"$PROJECT\",\"as_of\":\"2026-12-20T00:00:00Z\"}" \
+  | jq '{status, summary, issues: [.issues[] | {severity, rule}]}'
+```
+
+The run comes back as `issues_found` with one error and three warnings:
+
+- `structured_claim_contradiction` (error): *Conflicting structured claim for 'refund_window' (subject: policy_id=refunds): '14 days', '30 days'.*
+- `stale_source_timestamp` (warning, once per document): both are older than the default 168-hour freshness window.
+- `near_duplicate_content` (warning): the two documents are almost identical.
+
+### Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Health check |
+| `GET` `POST` | `/projects` | List or create projects |
+| `GET` `POST` | `/sources` | List (filter with `?project_id=`) or create sources |
+| `GET` `POST` | `/documents` | List (filter with `?project_id=`) or ingest documents |
+| `GET` `POST` | `/documents/{document_id}/chunks` | List or rebuild a document's chunks |
+| `POST` | `/documents/{document_id}/embeddings` | Embed a document's chunks (safe to repeat) |
+| `GET` | `/context-packages?project_id=` | List a project's packages |
+| `POST` | `/context-packages` | Assemble and save a package for a query |
+| `GET` | `/context-packages/{package_id}` | Inspect a saved package |
+| `POST` | `/context-packages/{package_id}/validate` | Run validation, with an optional policy |
+| `GET` | `/context-packages/{package_id}/validation-runs` | List a package's validation runs |
+| `GET` | `/validation-runs/{run_id}` | Read one validation run |
+
+### End-to-end smoke test
+
+With the API running on `http://127.0.0.1:8000`, this script runs the whole flow against the live server: ingestion, chunk provenance, embedding idempotency, package assembly and inspection, validation runs and malformed JSON rejection.
 
 ```bash
 python scripts/validate_product.py
 ```
 
-This smoke test creates a project, source, document, chunks, embeddings, and a context package, then runs deterministic validation on the package. It verifies retrieval provenance, embedding idempotency, package inspection, validation run persistence/coverage, and malformed JSON rejection.
+## Validation rules
 
-## Core APIs
+Validation reads only the saved snapshot, so the same package gives the same result for the same policy and `as_of` date.
 
-- `/api/v1/projects`
-- `/api/v1/sources`
-- `/api/v1/documents`
-- `/api/v1/documents/{document_id}/chunks`
-- `/api/v1/documents/{document_id}/embeddings`
-- `/api/v1/context-packages`
-- `/api/v1/context-packages/{package_id}/validate`
-- `/api/v1/context-packages/{package_id}/validation-runs`
-- `/api/v1/validation-runs/{run_id}`
+| Category | Rule | Severity |
+|---|---|---|
+| Provenance | `missing_provenance` | error |
+| Provenance | `project_mismatch` | error |
+| Provenance | `missing_source_uri` | warning |
+| Freshness | `missing_source_timestamp` | warning |
+| Freshness | `future_source_timestamp` | warning |
+| Freshness | `stale_source_timestamp` (older than `max_age_hours`, default 168) | warning |
+| Relevance | `low_relevance_score` (below `min_relevance_score`, default 0.2) | warning |
+| Duplication | `exact_duplicate_content` | warning |
+| Duplication | `near_duplicate_content` (similarity at or above `near_duplicate_threshold`, default 0.8) | warning |
+| Contradiction | `structured_claim_contradiction` | error |
+| Coverage | `insufficient_query_term_coverage` (below `min_query_coverage`, default 0.5) | warning |
+| Completeness | `empty_package` | warning |
 
-## Phase 3 retrieval
+Claims are compared when they describe the same subject: the same identifier such as `policy_id`, `customer_id` or `id`, or the same document. The defaults above come from the `VALIDATION_*` settings in [`backend/app/core/config.py`](backend/app/core/config.py) and can be overridden per run in the request body.
 
-Documents can be chunked, embedded with the deterministic local provider, searched through lexical-semantic hybrid ranking, and assembled into persisted, project-scoped context packages. Each package item preserves document, version, source, URI, timestamp, rank, and relevance metadata.
+## Testing and CI
 
-## Phase 4 validation
+```bash
+cd backend
+python -m pytest -q        # 40 tests on SQLite, no database server needed
+```
 
-Persisted context-package snapshots can be validated deterministically via `POST /api/v1/context-packages/{package_id}/validate`. Validation consumes only saved snapshot items and persists `ValidationRun` and `ValidationIssue` records covering provenance completeness, `as_of` freshness policies, exact/near-duplicate detection, relevance thresholds, structured claim contradictions (JSON and `key: value` / `key = value` lines), and explainable evidence coverage metrics.
+```bash
+cd frontend
+npm run typecheck
+npm run build
+```
+
+[GitHub Actions](.github/workflows/ci.yml) runs the backend tests on Python 3.12 and 3.13, plus the frontend typecheck and production build, on every push to `main` and every pull request.
+
+## Project structure
+
+```text
+ContextOS/
+├── backend/
+│   ├── app/
+│   │   ├── api/routes/      # projects, sources, documents, chunks, retrieval, validation, health
+│   │   ├── core/            # settings and database session
+│   │   ├── models/          # SQLAlchemy models
+│   │   ├── schemas/         # Pydantic request and response models
+│   │   └── services/        # normalization, chunking, embeddings, validation engine
+│   ├── migrations/          # Alembic migrations
+│   └── tests/               # pytest suite
+├── frontend/                # Context Inspector (Next.js)
+├── scripts/                 # end-to-end smoke test
+├── docs/                    # PRD, architecture, roadmap, competitive analysis
+└── docker-compose.yml       # PostgreSQL 16 with pgvector
+```
+
+## Roadmap
+
+| Phase | Focus | Status |
+|---|---|---|
+| 1 | Foundation: FastAPI, database, migrations, health checks, tests | ✅ Done |
+| 2 | Ingestion: text and JSON normalization, versions, provenance | ✅ Done |
+| 3 | Retrieval: chunking, embeddings, hybrid ranking, context packages | ✅ Done |
+| 4 | Validation: freshness, duplicates, contradictions, coverage, reports | ✅ Done |
+| 5 | Developer experience: Context Inspector, run history, issue views, CI | ✅ Done |
+| 6 | Replay and integrations: compare context across runs, MCP server | 🔜 Next |
+| 7 | Pilot: example datasets, benchmarks against a baseline, user testing | Planned |
+
+Also planned:
+- PDF and PostgreSQL record ingestion (text and JSON today)
+- Similarity search in pgvector instead of Python
+- Pluggable external embedding providers
+- UI smoke tests for the Context Inspector
+
+The full plan is in [ROADMAP.md](docs/product/ROADMAP.md).
+
+## Documentation
+
+- [Product requirements](docs/product/PRD.md)
+- [Architecture](docs/architecture/ARCHITECTURE.md)
+- [Technical decisions](docs/architecture/TECHNICAL_DECISIONS.md)
+- [Roadmap](docs/product/ROADMAP.md)
+- [Competitive analysis](docs/research/COMPETITIVE_ANALYSIS.md)
+
+## License
+
+[MIT](LICENSE)
