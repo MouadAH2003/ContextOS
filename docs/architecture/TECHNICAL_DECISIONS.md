@@ -61,6 +61,20 @@ Reasoning:
 - broad dashboard complexity is not required for MVP
 - focus should stay on the core product claim
 
+### Decision 8: Offer semantic embeddings from a local model, off by default
+
+Reasoning:
+- word matching misses answers that use other words than the question
+- a local model fits the local-first strategy: no API key, and no text leaves the machine
+- the deterministic provider stays the default, so tests and demos need no download
+- fastembed runs on ONNX Runtime, which avoids installing PyTorch
+- all-MiniLM-L6-v2 is small (about 90 MB) and tends to score unrelated texts close to zero, which the minimum relevance rule relies on
+
+Trade-offs:
+- the default model is trained on English and reads the first 256 tokens of a chunk
+- the 70/30 weights are a starting point, checked on a small set of questions, not a tuned value
+- vectors are still compared in Python, which will be slow for large projects until pgvector does the search
+
 ---
 
 ## 3. Rejected Options

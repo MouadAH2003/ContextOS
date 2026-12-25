@@ -21,6 +21,7 @@ ContextOS is a local-first context debugger for RAG and agent systems. It ingest
 - [Features](#features)
 - [Architecture](#architecture)
 - [Quick start](#quick-start)
+- [Embedding providers](#embedding-providers)
 - [Using the API](#using-the-api)
 - [Validation rules](#validation-rules)
 - [Testing and CI](#testing-and-ci)
@@ -50,8 +51,8 @@ ContextOS answers those questions by treating the context package itself as some
 
 **Retrieval and context packages**
 - Configurable chunking (size and overlap) that records character offsets.
-- Deterministic local embeddings (32-dimension hashed bag of words), so results are reproducible and need no API key. Embedding the same document twice creates no duplicates.
-- Hybrid ranking: 75% lexical term overlap and 25% cosine similarity.
+- Two embedding providers, both local and without an API key: a deterministic one that matches exact words (the default), and a semantic one that matches meaning ([how to choose](#embedding-providers)). Embedding the same document twice creates no duplicates.
+- Hybrid ranking that mixes word overlap with cosine similarity. Each package records its provider and weights, and each item its two scores.
 - Context packages saved as immutable snapshots. Each item keeps its document, version, source, URI, timestamp, rank and relevance score.
 - Retrieval only searches the requesting project, and sources, documents and packages can all be filtered by project.
 
@@ -77,7 +78,7 @@ flowchart LR
     subgraph Backend
         API --> ING["Ingestion<br/>normalize · fingerprint · version"]
         ING --> CH["Chunking"]
-        CH --> EMB["Deterministic embeddings"]
+        CH --> EMB["Embeddings<br/>deterministic or semantic"]
         EMB --> RET["Hybrid retrieval<br/>→ context package snapshot"]
         RET --> VAL["Validation engine<br/>12 rules · coverage metrics"]
     end
@@ -89,7 +90,7 @@ flowchart LR
 |---|---|
 | API | FastAPI, Pydantic v2 |
 | Storage | SQLAlchemy 2 and Alembic, with SQLite by default or PostgreSQL 16 through Docker Compose |
-| Retrieval | Deterministic local embedding provider, vectors stored as JSON and scored in Python |
+| Retrieval | Deterministic or semantic (fastembed, all-MiniLM-L6-v2) embeddings, stored as JSON and scored in Python |
 | Frontend | Next.js 15, React 19, TypeScript |
 | CI | GitHub Actions |
 
@@ -146,6 +147,35 @@ cp ../.env .env                    # the backend reads DATABASE_URL from here
 alembic upgrade head               # for an existing database; new ones are created on startup
 uvicorn app.main:app --reload --port 8000
 ```
+
+### Optional: semantic retrieval
+
+```bash
+cd backend
+pip install -r requirements-semantic.txt
+EMBEDDING_PROVIDER=semantic uvicorn app.main:app --reload --port 8000
+```
+
+The first start downloads the model (about 90 MB) from the Hugging Face Hub. You can also set `EMBEDDING_PROVIDER` in `backend/.env`.
+
+## Embedding providers
+
+| | `deterministic` (default) | `semantic` |
+|---|---|---|
+| Matches | Exact words | Meaning, also when the wording differs |
+| How | 32-dimension hashed bag of words | `sentence-transformers/all-MiniLM-L6-v2`, 384 dimensions, run locally by fastembed |
+| Score | 75% word overlap, 25% similarity | 30% word overlap, 70% similarity |
+| Needs | Nothing extra | `requirements-semantic.txt` and the model download |
+| Good for | Tests, reproducible demos | Real questions |
+
+CI asks both providers eight questions that are worded differently from the documents that answer them. The semantic provider puts the right document first for all eight, the deterministic one for none ([test](backend/tests/test_semantic_retrieval.py)). It is a small set made to show the difference, not a benchmark.
+
+Good to know:
+
+- You can switch at any time. Vectors record which provider made them, and those from another provider are replaced the next time you embed the document or build a package.
+- The default model is trained on English and reads the first 256 tokens of a chunk. Set `EMBEDDING_MODEL` to another [model that fastembed supports](https://github.com/qdrant/fastembed), such as `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` for French and other languages. Only the default is tested here.
+- Scores run lower than you may expect: in that test, one right answer scored 0.18, just under the default minimum relevance of 0.2.
+- The `insufficient_query_term_coverage` rule still compares words, so it can warn about a good match that uses other words.
 
 ## Using the API
 
@@ -236,7 +266,7 @@ Claims are compared when they describe the same subject: the same identifier suc
 
 ```bash
 cd backend
-python -m pytest -q        # 40 tests on SQLite, no database server needed
+python -m pytest -q        # runs on SQLite, no database server needed
 ```
 
 ```bash
@@ -245,7 +275,7 @@ npm run typecheck
 npm run build
 ```
 
-[GitHub Actions](.github/workflows/ci.yml) runs the backend tests on Python 3.12 and 3.13, plus the frontend typecheck and production build, on every push to `main` and every pull request.
+[GitHub Actions](.github/workflows/ci.yml) runs the backend tests on Python 3.12 and 3.13, a retrieval check with the real embedding model, plus the frontend typecheck and production build, on every push to `main` and every pull request.
 
 ## Project structure
 
@@ -281,7 +311,7 @@ ContextOS/
 Also planned:
 - PDF and PostgreSQL record ingestion (text and JSON today)
 - Similarity search in pgvector instead of Python
-- Pluggable external embedding providers
+- Hosted embedding providers, behind the same interface
 - UI smoke tests for the Context Inspector
 
 The full plan is in [ROADMAP.md](docs/product/ROADMAP.md).
