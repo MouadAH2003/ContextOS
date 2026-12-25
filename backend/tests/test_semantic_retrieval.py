@@ -48,7 +48,7 @@ def answer_all(client, provider) -> tuple[int, dict]:
     """Ask every question. Returns how many had the right document first, and the packages."""
     app.dependency_overrides[get_embedding_provider] = lambda: provider
     try:
-        project = client.post("/api/v1/projects", json={"name": "Help center"}).json()
+        project = client.post("/api/v1/projects", json={"name": f"Help center, {provider.name}"}).json()
         source = client.post("/api/v1/sources", json={
             "project_id": project["id"], "name": "wiki", "source_type": "text"
         }).json()
