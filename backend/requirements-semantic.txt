@@ -1,0 +1,3 @@
+# Only needed with EMBEDDING_PROVIDER=semantic
+-r requirements.txt
+fastembed==0.10.0

@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,6 +14,8 @@ class Settings(BaseSettings):
     SECRET_KEY: str | None = None
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    EMBEDDING_PROVIDER: Literal["deterministic", "semantic"] = "deterministic"
+    EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     VALIDATION_MAX_AGE_HOURS: int = 168
     VALIDATION_MIN_RELEVANCE_SCORE: float = 0.2
     VALIDATION_NEAR_DUPLICATE_THRESHOLD: float = 0.8

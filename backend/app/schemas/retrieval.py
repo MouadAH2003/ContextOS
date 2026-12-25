@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +24,7 @@ class ContextItemRead(BaseModel):
     source_timestamp: datetime | None = None
     relevance_score: float
     rank: int
+    metadata: dict[str, Any] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -33,6 +35,7 @@ class ContextPackageRead(BaseModel):
     query: str
     limit_count: int
     created_at: datetime
+    metadata: dict[str, Any] | None = None
     items: list[ContextItemRead] = []
 
     model_config = ConfigDict(from_attributes=True)

@@ -30,6 +30,31 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
+  semantic:
+    name: Semantic retrieval
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Cache the embedding model
+        uses: actions/cache@v4
+        with:
+          path: .fastembed
+          key: fastembed-all-MiniLM-L6-v2
+      - name: Install dependencies
+        run: python -m pip install -r requirements-semantic.txt
+      - name: Run the tests that use the real model
+        run: python -m pytest tests/test_semantic_retrieval.py -q -s
+
   frontend:
     name: Frontend typecheck and build
     runs-on: ubuntu-latest

@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .api.routes import chunks, documents, health, projects, retrieval, sources, validation
 from .core.config import get_settings
 from .core.database import Base, engine
+from .services.embeddings import get_embedding_provider
 
 settings = get_settings()
 
@@ -24,6 +25,8 @@ app.add_middleware(
 
 @app.on_event("startup")
 def startup_event() -> None:
+    # Load the embedding model now, so a wrong setting stops the server at once.
+    get_embedding_provider()
     try:
         Base.metadata.create_all(bind=engine)
     except Exception:  # pragma: no cover - allow local boot without a DB during early setup
