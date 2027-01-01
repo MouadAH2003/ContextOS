@@ -296,3 +296,30 @@ def test_replay_and_compare_enforce_project_isolation_and_404s(client: TestClien
         "/api/v1/context-packages/compare",
         params={"left_id": pkg_a["id"], "right_id": pkg_b["id"]},
     ).status_code == 400
+
+
+def test_package_level_issue_with_changed_figure_counts_as_persisting() -> None:
+    package = SimpleNamespace(
+        id="pkg", project_id="proj", query="q", limit_count=5, package_metadata={}
+    )
+
+    def coverage_issue(figure: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            rule="insufficient_query_term_coverage",
+            category="coverage",
+            severity="warning",
+            message=f"Query term coverage ({figure}) is below the configured minimum (0.50).",
+            evidence=[{"package_id": "pkg", "query_term_coverage": float(figure)}],
+        )
+
+    left_run = SimpleNamespace(id="run-left", status="issues_found", issues=[coverage_issue("0.20")])
+    right_run = SimpleNamespace(id="run-right", status="issues_found", issues=[coverage_issue("0.40")])
+
+    result = compare_context_packages(
+        package, [], package, [], left_validation=left_run, right_validation=right_run
+    )
+
+    assert result["summary"]["issues_persisting"] == 1
+    assert result["summary"]["issues_added"] == 0
+    assert result["summary"]["issues_resolved"] == 0
+    assert "0.40" in result["validation_delta"]["persisting_issues"][0]["message"]

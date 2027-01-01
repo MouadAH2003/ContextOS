@@ -104,7 +104,9 @@ def _issue_signature(issue: ValidationIssueLike) -> tuple[Any, ...]:
     chunk_ids = tuple(sorted(str(entry.get("chunk_id") or "") for entry in issue.evidence))
     if any(chunk_ids):
         return (issue.rule, issue.category, issue.severity, chunk_ids)
-    return (issue.rule, issue.category, issue.severity, issue.message)
+    # Package-level issues (such as low query coverage) put their figures in the message, so a
+    # changed figure must not turn one persisting issue into a "resolved" and an "added" one.
+    return (issue.rule, issue.category, issue.severity)
 
 
 def _issue_summary(issue: ValidationIssueLike) -> dict[str, Any]:

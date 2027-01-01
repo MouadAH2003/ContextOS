@@ -258,16 +258,18 @@ Configure it in an MCP client (such as Claude Desktop, Cursor or VS Code):
 {
   "mcpServers": {
     "contextos": {
-      "command": "python",
-      "args": ["-m", "app.mcp_server"],
-      "cwd": "/path/to/ContextOS/backend",
+      "command": "python3",
+      "args": ["/path/to/ContextOS/backend/app/mcp_server.py"],
       "env": {
-        "CONTEXTOS_API_URL": "http://127.0.0.1:8000/api/v1"
+        "CONTEXTOS_API_URL": "http://127.0.0.1:8000/api/v1",
+        "CONTEXTOS_API_TIMEOUT": "15"
       }
     }
   }
 }
 ```
+
+Use the full path to `mcp_server.py`: the server uses only the Python standard library, so it runs from any folder, and clients such as Claude Desktop don't let you set a working folder. On Windows, use `python` and a JSON path with doubled backslashes, like `C:\\path\\to\\ContextOS\\backend\\app\\mcp_server.py`. If a call takes longer than `CONTEXTOS_API_TIMEOUT` seconds (15 by default) or the API goes away, that tool call returns an error and the server keeps running.
 
 Exposed tools:
 

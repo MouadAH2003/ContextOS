@@ -3,6 +3,10 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.mcp_server import (
+    SUPPORTED_PROTOCOL_VERSIONS,
     ContextOSMCPServer,
     MCPAPIError,
+    make_http_request_fn,
     validate_api_base_url,
 )
 
@@ -291,3 +297,117 @@ def test_mcp_stdio_subprocess_round_trip() -> None:
     assert first["result"]["serverInfo"]["name"] == "contextos"
     assert second["id"] == 2
     assert len(second["result"]["tools"]) == 7
+
+
+@contextmanager
+def _stand_in_api(*, delay: float = 0.0, drop: bool = False):
+    """A local HTTP server that answers slowly, or closes the connection without answering."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if drop:
+                self.connection.close()
+                return
+            time.sleep(delay)
+            body = b"[]"
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/api/v1"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _call_list_projects(server: ContextOSMCPServer, msg_id: int) -> dict[str, Any]:
+    response = server.handle_message(
+        {"jsonrpc": "2.0", "id": msg_id, "method": "tools/call", "params": {"name": "list_projects", "arguments": {}}}
+    )
+    assert response is not None
+    return response
+
+
+def test_mcp_slow_api_returns_tool_error_and_server_keeps_answering() -> None:
+    with _stand_in_api(delay=1.5) as url:
+        server = ContextOSMCPServer(make_http_request_fn(url, timeout=0.3))
+        response = _call_list_projects(server, 1)
+        assert response["result"]["isError"] is True
+        assert "did not answer within 0.3 seconds" in response["result"]["content"][0]["text"]
+
+        follow_up = server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        assert follow_up is not None and len(follow_up["result"]["tools"]) == 7
+
+
+def test_mcp_dropped_connection_returns_tool_error() -> None:
+    with _stand_in_api(drop=True) as url:
+        server = ContextOSMCPServer(make_http_request_fn(url, timeout=2))
+        response = _call_list_projects(server, 1)
+        assert response["result"]["isError"] is True
+        assert "Connection to ContextOS API" in response["result"]["content"][0]["text"]
+
+
+def test_mcp_unexpected_tool_error_does_not_raise() -> None:
+    def broken_request(method: str, path: str, body: dict[str, Any] | None = None):
+        raise RuntimeError("boom")
+
+    server = ContextOSMCPServer(request_fn=broken_request)
+    response = _call_list_projects(server, 1)
+    assert response["result"]["isError"] is True
+    assert "RuntimeError: boom" in response["result"]["content"][0]["text"]
+
+
+def test_mcp_initialize_negotiates_supported_protocol_version() -> None:
+    server = ContextOSMCPServer(request_fn=lambda *args: [])
+
+    def negotiated(version: Any) -> str:
+        response = server.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": version}}
+        )
+        assert response is not None
+        return response["result"]["protocolVersion"]
+
+    for supported in SUPPORTED_PROTOCOL_VERSIONS:
+        assert negotiated(supported) == supported
+    assert negotiated("1999-01-01") == SUPPORTED_PROTOCOL_VERSIONS[0]
+    assert negotiated(None) == SUPPORTED_PROTOCOL_VERSIONS[0]
+
+
+def test_mcp_stdio_by_file_path_survives_slow_api(tmp_path: Path) -> None:
+    """Run the server the way the README configures it: by file path, from another folder."""
+    server_path = Path(__file__).parents[1] / "app" / "mcp_server.py"
+    messages = "\n".join(
+        json.dumps(message)
+        for message in (
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_projects", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+        )
+    ) + "\n"
+    with _stand_in_api(delay=1.5) as url:
+        completed = subprocess.run(
+            [sys.executable, str(server_path)],
+            input=messages,
+            text=True,
+            capture_output=True,
+            cwd=str(tmp_path),
+            env={"CONTEXTOS_API_URL": url, "CONTEXTOS_API_TIMEOUT": "0.3"},
+            timeout=20,
+            check=True,
+        )
+    replies = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+    assert [reply["id"] for reply in replies] == [1, 2, 3]
+    assert replies[1]["result"]["isError"] is True
+    assert len(replies[2]["result"]["tools"]) == 7

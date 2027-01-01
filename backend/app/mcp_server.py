@@ -9,6 +9,7 @@ Set CONTEXTOS_API_URL (default: http://127.0.0.1:8000/api/v1) to target another 
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -19,6 +20,8 @@ from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 PROTOCOL_VERSION = "2024-11-05"
+# Protocol versions this server can speak. The tools-only feature set used here is the same in each.
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", PROTOCOL_VERSION)
 SERVER_NAME = "contextos"
 SERVER_VERSION = "0.1.0"
 DEFAULT_API_BASE_URL = "http://127.0.0.1:8000/api/v1"
@@ -186,6 +189,14 @@ def make_http_request_fn(
             raise MCPAPIError(f"HTTP {error.code}: {detail}") from error
         except URLError as error:
             raise MCPAPIError(f"Could not reach ContextOS API at {normalized_base}: {error.reason}") from error
+        except TimeoutError as error:
+            # A read timeout after the connection is open is raised as TimeoutError, not URLError.
+            raise MCPAPIError(
+                f"ContextOS API at {normalized_base} did not answer within {timeout:g} seconds."
+            ) from error
+        except (OSError, http.client.HTTPException) as error:
+            # For example the API restarting mid-request (RemoteDisconnected) or a cut-off response.
+            raise MCPAPIError(f"Connection to ContextOS API at {normalized_base} failed: {error}") from error
         except json.JSONDecodeError as error:
             raise MCPAPIError(f"Invalid JSON response from ContextOS API: {error}") from error
 
@@ -310,10 +321,17 @@ class ContextOSMCPServer:
 
         if method == "initialize":
             client_version = params.get("protocolVersion") if isinstance(params, dict) else None
+            # Agree to the client's version only if this server supports it; otherwise offer the newest
+            # version it does support, and the client decides whether to continue.
+            negotiated = (
+                client_version
+                if client_version in SUPPORTED_PROTOCOL_VERSIONS
+                else SUPPORTED_PROTOCOL_VERSIONS[0]
+            )
             return _jsonrpc_result(
                 msg_id,
                 {
-                    "protocolVersion": client_version if isinstance(client_version, str) else PROTOCOL_VERSION,
+                    "protocolVersion": negotiated,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 },
@@ -338,6 +356,14 @@ class ContextOSMCPServer:
                 result = self._call_tool(tool_name, arguments)
             except (MCPAPIError, ValueError) as error:
                 return _jsonrpc_result(msg_id, _tool_text_result(str(error), is_error=True))
+            except Exception as error:  # noqa: BLE001 - one failed tool call must not stop the server
+                return _jsonrpc_result(
+                    msg_id,
+                    _tool_text_result(
+                        f"Unexpected error in {tool_name}: {type(error).__name__}: {error}",
+                        is_error=True,
+                    ),
+                )
             return _jsonrpc_result(msg_id, _tool_text_result(result, is_error=False))
 
         return _jsonrpc_error(msg_id, -32601, f"Method not found: {method}")
