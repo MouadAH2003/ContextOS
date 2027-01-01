@@ -1,5 +1,6 @@
 import type {
   ContextPackage,
+  ContextPackageComparison,
   DocumentRecord,
   HealthResponse,
   Project,
@@ -150,4 +151,27 @@ export function listPackageValidationRuns(
   return apiRequest<ValidationRun[]>(
     `/context-packages/${packageId}/validation-runs?${query.toString()}`,
   );
+}
+
+export function replayContextPackage(
+  packageId: string,
+  input: { project_id?: string; query?: string; limit?: number } = {},
+): Promise<ContextPackage> {
+  return apiRequest<ContextPackage>(`/context-packages/${packageId}/replay`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function compareContextPackages(
+  leftId: string,
+  rightId: string,
+  projectId: string,
+): Promise<ContextPackageComparison> {
+  const query = new URLSearchParams({
+    left_id: leftId,
+    right_id: rightId,
+    project_id: projectId,
+  });
+  return apiRequest<ContextPackageComparison>(`/context-packages/compare?${query.toString()}`);
 }

@@ -5,6 +5,7 @@ import { ContextInspector } from "@/components/ContextInspector";
 import { ExplorerSidebar } from "@/components/ExplorerSidebar";
 import { TopBar } from "@/components/TopBar";
 import {
+  compareContextPackages,
   createChunks,
   createContextPackage,
   createDocument,
@@ -17,10 +18,12 @@ import {
   listPackageValidationRuns,
   listProjects,
   listSources,
+  replayContextPackage,
   validateContextPackage,
 } from "@/lib/api";
 import type {
   ContextPackage,
+  ContextPackageComparison,
   DocumentRecord,
   HealthResponse,
   Project,
@@ -45,12 +48,18 @@ export default function HomePage() {
   const [activeRunId, setActiveRunId] = useState("");
   const [validating, setValidating] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [replaying, setReplaying] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [comparison, setComparison] = useState<ContextPackageComparison | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   // Each loader bumps its counter; a response is applied only if no newer request started since.
   // This stops a slow response for a previous project or package from overwriting the current one.
   const workspaceRequestRef = useRef(0);
   const runsRequestRef = useRef(0);
+  const validateRequestRef = useRef(0);
+  const compareRequestRef = useRef(0);
   const currentPackageIdRef = useRef("");
 
   const loadBootstrap = useCallback(async () => {
@@ -200,6 +209,7 @@ export default function HomePage() {
   async function handleRunValidation(policy: ValidationPolicyInput) {
     if (!selectedPackageId) return;
     const packageId = selectedPackageId;
+    const requestId = ++validateRequestRef.current;
     setValidating(true);
     setValidationError(null);
     try {
@@ -212,7 +222,51 @@ export default function HomePage() {
       if (currentPackageIdRef.current !== packageId) return;
       setValidationError(err instanceof Error ? err.message : "Validation request failed.");
     } finally {
-      setValidating(false);
+      if (requestId === validateRequestRef.current) {
+        setValidating(false);
+      }
+    }
+  }
+
+  async function handleReplayPackage() {
+    if (!selectedPackageId || !selectedProjectId) return;
+    setReplaying(true);
+    setCompareError(null);
+    try {
+      const replayed = await replayContextPackage(selectedPackageId, {
+        project_id: selectedProjectId,
+      });
+      setPackages((prev) => [replayed, ...prev]);
+      const originalId = selectedPackageId;
+      setSelectedPackageId(replayed.id);
+      setValidationRuns([]);
+      setActiveRunId("");
+      // Automatically show the diff between original and replay
+      await handleComparePackages(originalId, replayed.id);
+    } catch (err) {
+      setCompareError(err instanceof Error ? err.message : "Replay failed.");
+    } finally {
+      setReplaying(false);
+    }
+  }
+
+  async function handleComparePackages(leftId: string, rightIdOverride?: string) {
+    const rightId = rightIdOverride ?? selectedPackageId;
+    if (!leftId || !rightId || !selectedProjectId) return;
+    const requestId = ++compareRequestRef.current;
+    setComparing(true);
+    setCompareError(null);
+    try {
+      const diff = await compareContextPackages(leftId, rightId, selectedProjectId);
+      if (requestId !== compareRequestRef.current) return;
+      setComparison(diff);
+    } catch (err) {
+      if (requestId !== compareRequestRef.current) return;
+      setCompareError(err instanceof Error ? err.message : "Comparison failed.");
+    } finally {
+      if (requestId === compareRequestRef.current) {
+        setComparing(false);
+      }
     }
   }
 
@@ -232,6 +286,8 @@ export default function HomePage() {
           setSelectedPackageId("");
           setValidationRuns([]);
           setActiveRunId("");
+          setComparison(null);
+          setCompareError(null);
         }}
         onCreateProject={handleCreateProject}
       />
@@ -252,6 +308,8 @@ export default function HomePage() {
           onSelectPackage={(pkgId) => {
             setSelectedPackageId(pkgId);
             setActiveRunId("");
+            setComparison(null);
+            setCompareError(null);
           }}
           onAssemblePackage={handleAssemblePackage}
           onIngestDocument={handleIngestDocument}
@@ -259,12 +317,20 @@ export default function HomePage() {
 
         <ContextInspector
           pkg={selectedPackage}
+          allPackages={packages}
           validationRuns={validationRuns}
           activeRun={activeRun}
           validating={validating}
           validationError={validationError}
+          replaying={replaying}
+          comparing={comparing}
+          compareError={compareError}
+          comparison={comparison}
           onSelectRun={setActiveRunId}
           onRunValidation={handleRunValidation}
+          onReplayPackage={handleReplayPackage}
+          onComparePackages={(otherId) => handleComparePackages(otherId)}
+          onClearComparison={() => setComparison(null)}
         />
       </div>
     </div>

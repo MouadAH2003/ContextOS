@@ -204,6 +204,43 @@ def main() -> int:
                 else:
                     failed += 1
 
+            status, replayed = request(
+                "POST",
+                f"/context-packages/{package_id}/replay",
+                {"project_id": project_id},
+            )
+            check("replay context package", status, 201)
+            replayed_id = replayed.get("id") if isinstance(replayed, dict) else None
+            replay_ok = (
+                isinstance(replayed, dict)
+                and replayed_id != package_id
+                and isinstance(replayed.get("metadata"), dict)
+                and replayed["metadata"].get("replayed_from_package_id") == package_id
+            )
+            print(f"{'PASS' if replay_ok else 'FAIL'} - replayed package links back to original snapshot")
+            if replay_ok:
+                passed += 1
+            else:
+                failed += 1
+
+            if replayed_id:
+                status, comparison = request(
+                    "GET",
+                    f"/context-packages/compare?left_id={package_id}&right_id={replayed_id}&project_id={project_id}",
+                )
+                check("compare context packages", status, 200)
+                compare_ok = (
+                    isinstance(comparison, dict)
+                    and comparison.get("left_package_id") == package_id
+                    and comparison.get("right_package_id") == replayed_id
+                    and isinstance(comparison.get("summary"), dict)
+                )
+                print(f"{'PASS' if compare_ok else 'FAIL'} - package comparison returns deterministic diff summary")
+                if compare_ok:
+                    passed += 1
+                else:
+                    failed += 1
+
         status, invalid_json = request("POST", "/documents", {
             "project_id": project_id,
             "source_id": source_id,

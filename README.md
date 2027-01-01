@@ -23,6 +23,7 @@ ContextOS is a local-first context debugger for RAG and agent systems. It ingest
 - [Quick start](#quick-start)
 - [Embedding providers](#embedding-providers)
 - [Using the API](#using-the-api)
+- [MCP server](#mcp-server)
 - [Validation rules](#validation-rules)
 - [Testing and CI](#testing-and-ci)
 - [Project structure](#project-structure)
@@ -65,7 +66,9 @@ ContextOS answers those questions by treating the context package itself as some
 
 **Context Inspector (web UI)**
 - Create projects and sources, and ingest documents (chunked and embedded automatically).
-- Assemble a context package from a query and browse earlier packages.
+- Assemble a context package from a query, replay any saved package, and browse earlier packages.
+- Compare two packages side by side to see added, removed and changed items, score/rank deltas, provider changes and validation issue deltas.
+- View each package's provider and weighting plus per-item lexical and semantic scores.
 - Run validation with your own policy and see a summary, coverage metrics and run history.
 - Issues are listed errors first, with their evidence linked to the context items they point at.
 
@@ -228,18 +231,55 @@ The run comes back as `issues_found` with one error and three warnings:
 | `POST` | `/documents/{document_id}/embeddings` | Embed a document's chunks (safe to repeat) |
 | `GET` | `/context-packages?project_id=` | List a project's packages |
 | `POST` | `/context-packages` | Assemble and save a package for a query |
-| `GET` | `/context-packages/{package_id}` | Inspect a saved package |
+| `GET` | `/context-packages/compare?left_id=&right_id=` | Diff two saved packages (optional `&project_id=`) |
+| `GET` | `/context-packages/{package_id}` | Inspect a saved package (optional `?project_id=`) |
+| `POST` | `/context-packages/{package_id}/replay` | Replay retrieval from a saved package as a new linked snapshot |
 | `POST` | `/context-packages/{package_id}/validate` | Run validation, with an optional policy |
 | `GET` | `/context-packages/{package_id}/validation-runs` | List a package's validation runs |
 | `GET` | `/validation-runs/{run_id}` | Read one validation run |
 
 ### End-to-end smoke test
 
-With the API running on `http://127.0.0.1:8000`, this script runs the whole flow against the live server: ingestion, chunk provenance, embedding idempotency, package assembly and inspection, validation runs and malformed JSON rejection.
+With the API running on `http://127.0.0.1:8000`, this script runs the whole flow against the live server: ingestion, chunk provenance, embedding idempotency, package assembly and inspection, validation runs, replay and comparison, and malformed JSON rejection.
 
 ```bash
 python scripts/validate_product.py
 ```
+
+A standalone RAG pre-flight gate example (no LLM or API key needed) is in [`examples/rag_validation_example.py`](examples/rag_validation_example.py).
+
+## MCP server
+
+ContextOS ships a zero-dependency stdio [Model Context Protocol](https://modelcontextprotocol.io/) server (`backend/app/mcp_server.py`) that talks to the running HTTP API (`CONTEXTOS_API_URL`, default `http://127.0.0.1:8000/api/v1`).
+
+Configure it in an MCP client (such as Claude Desktop, Cursor or VS Code):
+
+```json
+{
+  "mcpServers": {
+    "contextos": {
+      "command": "python",
+      "args": ["-m", "app.mcp_server"],
+      "cwd": "/path/to/ContextOS/backend",
+      "env": {
+        "CONTEXTOS_API_URL": "http://127.0.0.1:8000/api/v1"
+      }
+    }
+  }
+}
+```
+
+Exposed tools:
+
+| Tool | Purpose |
+|---|---|
+| `list_projects` | List all projects |
+| `list_context_packages` | List saved packages for a project |
+| `assemble_context_package` | Retrieve chunks and save a context-package snapshot |
+| `inspect_context_package` | Inspect a saved package, scores and provenance |
+| `validate_context_package` | Run deterministic validation with an optional policy |
+| `replay_context_package` | Replay a saved package as a new linked snapshot |
+| `compare_context_packages` | Diff items, rank/score changes, providers and validation issues |
 
 ## Validation rules
 
@@ -287,9 +327,11 @@ ContextOS/
 │   │   ├── core/            # settings and database session
 │   │   ├── models/          # SQLAlchemy models
 │   │   ├── schemas/         # Pydantic request and response models
-│   │   └── services/        # normalization, chunking, embeddings, validation engine
+│   │   ├── services/        # normalization, chunking, embeddings, replay, validation engine
+│   │   └── mcp_server.py    # stdio MCP server (stdlib only)
 │   ├── migrations/          # Alembic migrations
 │   └── tests/               # pytest suite
+├── examples/                # RAG integration example
 ├── frontend/                # Context Inspector (Next.js)
 ├── scripts/                 # end-to-end smoke test
 ├── docs/                    # PRD, architecture, roadmap, competitive analysis
@@ -305,8 +347,8 @@ ContextOS/
 | 3 | Retrieval: chunking, embeddings, hybrid ranking, context packages | ✅ Done |
 | 4 | Validation: freshness, duplicates, contradictions, coverage, reports | ✅ Done |
 | 5 | Developer experience: Context Inspector, run history, issue views, CI | ✅ Done |
-| 6 | Replay and integrations: compare context across runs, MCP server | 🔜 Next |
-| 7 | Pilot: example datasets, benchmarks against a baseline, user testing | Planned |
+| 6 | Replay and integrations: compare context across runs, MCP server | ✅ Done |
+| 7 | Pilot: example datasets, benchmarks against a baseline, user testing | 🔜 Next |
 
 Also planned:
 - PDF and PostgreSQL record ingestion (text and JSON today)

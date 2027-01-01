@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import type {
   ContextPackage,
+  ContextPackageComparison,
   ValidationCategory,
   ValidationIssue,
   ValidationPolicyInput,
@@ -11,12 +12,20 @@ import type {
 
 interface ContextInspectorProps {
   pkg: ContextPackage | null;
+  allPackages: ContextPackage[];
   validationRuns: ValidationRun[];
   activeRun: ValidationRun | null;
   validating: boolean;
   validationError: string | null;
+  replaying: boolean;
+  comparing: boolean;
+  compareError: string | null;
+  comparison: ContextPackageComparison | null;
   onSelectRun: (runId: string) => void;
   onRunValidation: (policy: ValidationPolicyInput) => Promise<void>;
+  onReplayPackage: () => Promise<void>;
+  onComparePackages: (otherPackageId: string) => Promise<void>;
+  onClearComparison: () => void;
 }
 
 const CATEGORIES: Array<"all" | ValidationCategory> = [
@@ -40,12 +49,20 @@ function severityBadgeClass(severity: string): string {
 
 export function ContextInspector({
   pkg,
+  allPackages,
   validationRuns,
   activeRun,
   validating,
   validationError,
+  replaying,
+  comparing,
+  compareError,
+  comparison,
   onSelectRun,
   onRunValidation,
+  onReplayPackage,
+  onComparePackages,
+  onClearComparison,
 }: ContextInspectorProps) {
   const [asOfInput, setAsOfInput] = useState("");
   const [maxAgeHours, setMaxAgeHours] = useState(168);
@@ -54,6 +71,7 @@ export function ContextInspector({
   const [minCoverage, setMinCoverage] = useState(0.5);
   const [categoryFilter, setCategoryFilter] = useState<"all" | ValidationCategory>("all");
   const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
+  const [compareTargetId, setCompareTargetId] = useState("");
 
   const issuesByItemId = useMemo(() => {
     const map = new Map<string, ValidationIssue[]>();
@@ -124,14 +142,38 @@ export function ContextInspector({
     await onRunValidation(policy);
   }
 
+  const otherPackages = allPackages.filter((entry) => entry.id !== pkg.id);
+  const effectiveCompareId =
+    compareTargetId && otherPackages.some((entry) => entry.id === compareTargetId)
+      ? compareTargetId
+      : (pkg.metadata?.replayed_from_package_id &&
+          otherPackages.some((entry) => entry.id === pkg.metadata?.replayed_from_package_id)
+          ? pkg.metadata.replayed_from_package_id
+          : (otherPackages[0]?.id ?? ""));
+
   return (
     <main className="main-pane">
       {/* Package Header & Validation Controls */}
       <section className="panel stack-md">
         <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
           <div>
-            <div className="muted" style={{ fontSize: "11px", textTransform: "uppercase" }}>
-              Context Package Snapshot
+            <div className="row" style={{ marginBottom: "4px" }}>
+              <div className="muted" style={{ fontSize: "11px", textTransform: "uppercase" }}>
+                Context Package Snapshot
+              </div>
+              {pkg.metadata?.provider && (
+                <span className="badge mono">
+                  {pkg.metadata.provider}
+                  {typeof pkg.metadata.semantic_weight === "number"
+                    ? ` (${Math.round((1 - pkg.metadata.semantic_weight) * 100)}/${Math.round(pkg.metadata.semantic_weight * 100)})`
+                    : ""}
+                </span>
+              )}
+              {pkg.metadata?.replayed_from_package_id && (
+                <span className="badge mono">
+                  replayed from {pkg.metadata.replayed_from_package_id.slice(0, 8)}
+                </span>
+              )}
             </div>
             <h1 style={{ margin: "2px 0 4px", fontSize: "20px" }}>{pkg.query}</h1>
             <div className="mono muted">
@@ -159,6 +201,14 @@ export function ContextInspector({
             )}
             <button
               type="button"
+              className="btn"
+              disabled={replaying}
+              onClick={() => void onReplayPackage()}
+            >
+              {replaying ? "Replaying..." : "Replay"}
+            </button>
+            <button
+              type="button"
               className="btn btn-primary"
               disabled={validating}
               onClick={handleValidateClick}
@@ -167,6 +217,43 @@ export function ContextInspector({
             </button>
           </div>
         </div>
+
+        {otherPackages.length > 0 && (
+          <div
+            className="row"
+            style={{ paddingTop: "8px", borderTop: "1px solid var(--border)" }}
+          >
+            <span className="muted" style={{ fontSize: "12px" }}>Compare against baseline:</span>
+            <select
+              aria-label="Baseline package to compare"
+              className="select"
+              style={{ width: "280px" }}
+              value={effectiveCompareId}
+              onChange={(e) => setCompareTargetId(e.target.value)}
+            >
+              {otherPackages.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.query} ({entry.items.length} items · {entry.id.slice(0, 8)})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={comparing || !effectiveCompareId}
+              onClick={() => void onComparePackages(effectiveCompareId)}
+            >
+              {comparing ? "Comparing..." : "Compare Diff"}
+            </button>
+            {comparison && (
+              <button type="button" className="btn btn-sm" onClick={onClearComparison}>
+                Clear Diff
+              </button>
+            )}
+          </div>
+        )}
+
+        {compareError && <div className="error-banner">{compareError}</div>}
 
         <div className="policy-grid">
           <label className="field-label">
@@ -229,6 +316,143 @@ export function ContextInspector({
 
         {validationError && <div className="error-banner">{validationError}</div>}
       </section>
+
+      {/* Package Comparison / Diff Panel */}
+      {comparison && (
+        <section className="panel stack-md">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div className="row">
+              <h2 className="section-title" style={{ margin: 0 }}>Package Comparison Diff</h2>
+              <span className="mono muted">
+                {comparison.left_package_id.slice(0, 8)} → {comparison.right_package_id.slice(0, 8)}
+              </span>
+              {comparison.metadata_delta.provider_changed && (
+                <span className="badge badge-warn mono">
+                  provider: {comparison.metadata_delta.left_provider ?? "unknown"} →{" "}
+                  {comparison.metadata_delta.right_provider ?? "unknown"}
+                </span>
+              )}
+              {comparison.metadata_delta.query_changed && (
+                <span className="badge badge-warn">query changed</span>
+              )}
+              {comparison.metadata_delta.limit_changed && (
+                <span className="badge badge-warn mono">
+                  limit: {comparison.metadata_delta.left_limit} →{" "}
+                  {comparison.metadata_delta.right_limit}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="metrics-grid">
+            <div className="metric-box">
+              <div className="metric-value" style={{ color: "var(--ok-text)" }}>
+                +{comparison.summary.added_count}
+              </div>
+              <div className="metric-label">Items Added</div>
+            </div>
+            <div className="metric-box">
+              <div className="metric-value" style={{ color: "var(--err-text)" }}>
+                -{comparison.summary.removed_count}
+              </div>
+              <div className="metric-label">Items Removed</div>
+            </div>
+            <div className="metric-box">
+              <div className="metric-value" style={{ color: "var(--warn-text)" }}>
+                {comparison.summary.changed_count}
+              </div>
+              <div className="metric-label">Rank / Score Changed</div>
+            </div>
+            <div className="metric-box">
+              <div className="metric-value">{comparison.summary.unchanged_count}</div>
+              <div className="metric-label">Unchanged</div>
+            </div>
+            {comparison.summary.issues_added !== null && (
+              <div className="metric-box">
+                <div className="metric-value" style={{ color: "var(--err-text)" }}>
+                  +{comparison.summary.issues_added}
+                </div>
+                <div className="metric-label">Issues Added</div>
+              </div>
+            )}
+            {comparison.summary.issues_resolved !== null && (
+              <div className="metric-box">
+                <div className="metric-value" style={{ color: "var(--ok-text)" }}>
+                  -{comparison.summary.issues_resolved}
+                </div>
+                <div className="metric-label">Issues Resolved</div>
+              </div>
+            )}
+          </div>
+
+          {comparison.added.length > 0 && (
+            <div className="stack-sm">
+              <strong style={{ fontSize: "12px", color: "var(--ok-text)" }}>
+                Added Items ({comparison.added.length})
+              </strong>
+              {comparison.added.map((entry) => (
+                <div key={`add-${entry.context_item_id}`} className="panel-elevated stack-sm">
+                  <div className="row">
+                    <span className="badge badge-ok">added</span>
+                    <span className="badge">rank #{entry.rank}</span>
+                    <span className="badge mono">rel {entry.relevance_score.toFixed(3)}</span>
+                    <span className="mono muted">{entry.source_uri ?? "no uri"}</span>
+                  </div>
+                  <div className="content-box">{entry.content}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {comparison.removed.length > 0 && (
+            <div className="stack-sm">
+              <strong style={{ fontSize: "12px", color: "var(--err-text)" }}>
+                Removed Items ({comparison.removed.length})
+              </strong>
+              {comparison.removed.map((entry) => (
+                <div key={`rem-${entry.context_item_id}`} className="panel-elevated stack-sm">
+                  <div className="row">
+                    <span className="badge badge-err">removed</span>
+                    <span className="badge">was rank #{entry.rank}</span>
+                    <span className="badge mono">rel {entry.relevance_score.toFixed(3)}</span>
+                    <span className="mono muted">{entry.source_uri ?? "no uri"}</span>
+                  </div>
+                  <div className="content-box">{entry.content}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {comparison.changed.length > 0 && (
+            <div className="stack-sm">
+              <strong style={{ fontSize: "12px", color: "var(--warn-text)" }}>
+                Changed Items ({comparison.changed.length})
+              </strong>
+              {comparison.changed.map((entry) => (
+                <div key={`chg-${entry.right_context_item_id}`} className="panel-elevated stack-sm">
+                  <div className="row">
+                    <span className="badge badge-warn">changed</span>
+                    <span className="badge mono">
+                      rank {entry.left_rank} → {entry.right_rank}
+                    </span>
+                    <span className="badge mono">
+                      rel {entry.left_relevance_score.toFixed(3)} →{" "}
+                      {entry.right_relevance_score.toFixed(3)} (
+                      {entry.relevance_delta >= 0 ? "+" : ""}
+                      {entry.relevance_delta.toFixed(3)})
+                    </span>
+                    {entry.content_changed && <span className="badge badge-err">content changed</span>}
+                    {entry.provenance_changed && (
+                      <span className="badge badge-warn">provenance changed</span>
+                    )}
+                  </div>
+                  <div className="mono muted">{entry.chunk_id}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Validation Report Summary + Coverage Metrics */}
       {activeRun && (
@@ -467,6 +691,16 @@ export function ContextInspector({
                       <span className="badge mono">
                         relevance {item.relevance_score.toFixed(3)}
                       </span>
+                      {typeof item.metadata?.lexical_score === "number" && (
+                        <span className="badge mono">
+                          lex {item.metadata.lexical_score.toFixed(3)}
+                        </span>
+                      )}
+                      {typeof item.metadata?.semantic_score === "number" && (
+                        <span className="badge mono">
+                          sem {item.metadata.semantic_score.toFixed(3)}
+                        </span>
+                      )}
                       {itemIssues.map((issue) => (
                         <span key={issue.id} className={severityBadgeClass(issue.severity)}>
                           {issue.category}: {issue.rule}
