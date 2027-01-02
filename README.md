@@ -8,8 +8,6 @@
 
 https://github.com/user-attachments/assets/a5a409f8-57fd-4e46-b1b6-5fbdecb455f7
 
-<sub>ContextOS in 100 seconds. Turn the sound on for the music.</sub>
-
 ContextOS is a local-first context debugger for RAG and agent systems. It ingests your documents, assembles the context package a model would receive for a query, saves that package as an immutable snapshot with full provenance, and then validates it: stale facts, missing sources, duplicates, low relevance, weak query coverage and sources that contradict each other. The **Context Inspector** web UI puts the package, its provenance and every issue on one screen.
 
 <!-- SCREENSHOT: Context Inspector
